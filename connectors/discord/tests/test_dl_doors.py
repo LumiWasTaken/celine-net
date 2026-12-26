@@ -13,7 +13,7 @@ from mcp.client.client import Client
 from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
 
 from conftest import ME, OWNER, READER, T0, msg, sid, tick_dms
-from discord_link import sync
+from discord_link import rest, sync
 from discord_link.app import build, feed_lines
 from discord_link.errors import NO_CTX, WriteRefused
 
@@ -245,3 +245,4 @@ async def test_ids_are_checked_before_anything_is_asked(link, discord):
             r = await h.post("/admin/media/refresh",
                              json={"chat": "1", "message": "2", "max_mb": "lots"})
             assert r.status_code == 403, "downloading files is the owner's"
+    assert "Chrome/" in rest.UA and "celine-net" not in rest.UA

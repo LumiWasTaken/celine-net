@@ -29,6 +29,7 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from .rest import UA
 from .state import State
 
 log = logging.getLogger("discord_link.login")
@@ -126,9 +127,9 @@ class Logins:
                             interval = msg["heartbeat_interval"] / 1000
                             s.expires_at = int(time.time() * 1000) + int(msg.get("timeout_ms", 120000))
 
-                            async def heartbeat() -> None:
+                            async def heartbeat(iv: float = interval) -> None:
                                 while True:
-                                    await asyncio.sleep(interval)
+                                    await asyncio.sleep(iv)
                                     await ws.send(json.dumps({"op": "heartbeat"}))
                             beat = asyncio.create_task(heartbeat())
                             await ws.send(json.dumps(
@@ -192,6 +193,7 @@ class Logins:
                 r = await client.post(f"{API}/users/@me/remote-auth/login",
                                       json={"ticket": ticket},
                                       headers={"Origin": ORIGIN,
+                                               "User-Agent": UA,
                                                "Content-Type": "application/json"})
             if r.status_code >= 400:
                 if "captcha" in r.text[:300]:
