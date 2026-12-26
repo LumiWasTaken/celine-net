@@ -5,12 +5,20 @@
 # ghcr.io/<owner>/<repo>/<name>:
 #   master:  latest and the short commit
 #   v* tag:  stable, the tag (v2.1.0) and the short commit
+#   daily schedule: pulls fresh base images and upgrades the connectors' dependencies
 # docker-compose.yml takes them with CELINE_IMAGES=ghcr.io/<owner>/<repo> and CELINE_TAG.
 name: test
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "17 4 * * *"
   workflow_dispatch:
+    inputs:
+      upgrade_deps:
+        description: "Upgrade connector dependencies in built images"
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -103,6 +111,7 @@ jobs:
         with:
           context: .
           file: ${{ matrix.file }}
+          pull: ${{ github.event_name == 'schedule' || inputs.upgrade_deps == true }}
           push: true
           provenance: false
           tags: ${{ steps.meta.outputs.tags }}
@@ -111,5 +120,6 @@ jobs:
             CELINE_COMMIT=${{ github.sha }}
             SHELLBOX_COMMIT=${{ github.sha }}
             CELINE_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
+            UPGRADE_DEPS=${{ (github.event_name == 'schedule' || inputs.upgrade_deps == true) && github.run_id || '0' }}
           cache-from: type=gha,scope=${{ matrix.name }}
           cache-to: type=gha,mode=max,scope=${{ matrix.name }}

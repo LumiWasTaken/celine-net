@@ -14,7 +14,11 @@ WORKDIR /app
 COPY connectors/discord/pyproject.toml connectors/discord/uv.lock ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-install-project
 COPY connectors/discord/discord_link/ ./discord_link/
-RUN --mount=type=cache,target=/root/.cache/uv uv sync --locked --no-dev --no-editable
+ARG UPGRADE_DEPS=0
+RUN --mount=type=cache,target=/root/.cache/uv \
+    if [ "$UPGRADE_DEPS" != "0" ]; then uv lock --upgrade; fi && \
+    uv sync --locked --no-dev --no-editable && \
+    /app/.venv/bin/python -c "import discord_link.app"
 
 FROM python:3.14.7-slim-trixie
 RUN useradd --uid 1000 --create-home celine && mkdir /data && chown celine:celine /data
