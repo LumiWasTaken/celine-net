@@ -40,31 +40,25 @@ assert hashlib.sha256(data).hexdigest() == os.environ['BW_SHA256'], 'bw: the sha
 zipfile.ZipFile(io.BytesIO(data)).extract('bw', '/out')" && chmod 755 /out/bw
 
 # ---- runtime -------------------------------------------------------------------------
+# Entry scripts are written with printf rather than heredocs so a CRLF checkout on Windows
+# never puts \r on a shebang line.
 FROM python:3.14.7-slim-trixie
-RUN useradd --uid 1000 --create-home celine && mkdir /data && chown celine:celine /data
+RUN useradd --uid 1000 --create-home celine && mkdir /data && chown celine:celine /data \
+    && printf '%s\n' '#!/bin/sh' 'exec python -m celine "$@"' > /usr/local/bin/celine \
+    && printf '%s\n' \
+        '#!/bin/sh' \
+        'set -eu' \
+        'as_celine="setpriv --reuid=celine --regid=celine --init-groups env HOME=/home/celine"' \
+        '$as_celine mkdir -p /data/app /data/shellbox /data/discord-link /data/wa-link /data/reranker' \
+        'uid=${AGENT_UID:-1000}' \
+        'chown "$uid:$uid" /data/shellbox' \
+        'exec $as_celine "$@"' \
+        > /usr/local/bin/docker-entrypoint \
+    && chmod 755 /usr/local/bin/celine /usr/local/bin/docker-entrypoint
 COPY --link --from=bw /out/bw /usr/local/bin/bw
 WORKDIR /app
 COPY --link --from=build /app/.venv ./.venv
 COPY --link --from=web /out/static/ ./server/celine/static/
-# `celine` (pyproject's script) without installing the code into the environment
-COPY --link --chmod=755 <<'SH' /usr/local/bin/celine
-#!/bin/sh
-exec python -m celine "$@"
-SH
-
-# Started as root on the whole volume: the folders the other services mount (a service
-# mounts only a folder that exists), its home given to its uid, then the app as celine,
-# which keeps no capability. docker-compose.yml waits on the health check, which answers
-# only after the app made its keys.
-COPY --link --chmod=755 <<'SH' /usr/local/bin/docker-entrypoint
-#!/bin/sh
-set -eu
-as_celine="setpriv --reuid=celine --regid=celine --init-groups env HOME=/home/celine"
-$as_celine mkdir -p /data/app /data/shellbox /data/discord-link /data/wa-link /data/reranker
-uid=${AGENT_UID:-1000}   # docker-compose.yml names it (x-agent-uid)
-chown "$uid:$uid" /data/shellbox
-exec $as_celine "$@"
-SH
 ENTRYPOINT ["docker-entrypoint"]
 # the code last: a --link layer after a changed one makes a builder fetch the layers below
 COPY --link config/ ./config/

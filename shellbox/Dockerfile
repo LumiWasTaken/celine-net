@@ -11,8 +11,11 @@
 # made again whenever shellbox/ changes
 FROM alpine:3.24.2 AS version
 ARG SHELLBOX_COMMIT=dev
-RUN --mount=type=bind,source=shellbox,target=/shellbox \
-    printf 'version %s\nbuilt %s\n' "$SHELLBOX_COMMIT" "$(date -u +%Y-%m-%dT%H:%MZ)" > /version
+COPY shellbox/ /out/
+RUN find /out -type f -exec sed -i 's/\r$//' {} + \
+    && chmod 444 /out/etc/README.md \
+    && chmod 755 /out/etc/reboot /out/etc/net-wrap /out/net-tag.py /out/agent.py \
+    && printf 'version %s\nbuilt %s\n' "$SHELLBOX_COMMIT" "$(date -u +%Y-%m-%dT%H:%MZ)" > /version
 
 FROM debian:trixie
 
@@ -84,27 +87,27 @@ RUN groupadd --gid "$AGENT_UID" celine \
 # !use_pty: sudo runs a command in its terminal itself, not in a pty of its own, so the
 # terminal shows what runs (sudo apt-get), and `sudo -i` is a shell in front like any other
 RUN --mount=type=bind,source=shellbox/etc/bash.bashrc.add,target=/tmp/bash.bashrc.add \
-    cat /tmp/bash.bashrc.add >> /etc/bash.bashrc
+    tr -d '\r' < /tmp/bash.bashrc.add >> /etc/bash.bashrc
 WORKDIR /home/celine
 
 # The agent's files, each COPY --link and nothing after them but settings (no RUN, no WORKDIR): a
 # change to one rebuilds only its layer, and a builder with only a registry cache (CI)
 # needs none of the big layers above.
-COPY --link shellbox/etc/tmux.conf /etc/shellbox/tmux.conf
-COPY --link --chmod=444 shellbox/etc/README.md /etc/shellbox/README.md
-COPY --link shellbox/etc/profile.sh /etc/profile.d/shellbox.sh
-COPY --link shellbox/etc/apt-lock.conf /etc/apt/apt.conf.d/90shellbox
-COPY --link --chmod=755 shellbox/etc/reboot /usr/local/sbin/reboot
+COPY --link --from=version /out/etc/tmux.conf /etc/shellbox/tmux.conf
+COPY --link --from=version /out/etc/README.md /etc/shellbox/README.md
+COPY --link --from=version /out/etc/profile.sh /etc/profile.d/shellbox.sh
+COPY --link --from=version /out/etc/apt-lock.conf /etc/apt/apt.conf.d/90shellbox
+COPY --link --from=version /out/etc/reboot /usr/local/sbin/reboot
 # curl, wget and git tag every file they bring from the net (user.celine.origin, net-tag),
 # so shellboxd can tell its own files from the net's; /usr/local/bin comes first, also
 # under sudo. After every RUN that downloads, so the build uses the plain tools.
-COPY --link --chmod=755 shellbox/net-tag.py /usr/local/lib/shellbox/net-tag
-COPY --link --chmod=755 shellbox/etc/net-wrap /usr/local/bin/curl
-COPY --link --chmod=755 shellbox/etc/net-wrap /usr/local/bin/wget
-COPY --link --chmod=755 shellbox/etc/net-wrap /usr/local/bin/git
-COPY --link --chmod=755 shellbox/agent.py /usr/local/bin/agent
-COPY --link shellbox/agents/ /usr/local/lib/shellbox/agents/
-COPY --link shellbox/shellboxd.py /usr/local/bin/shellboxd
+COPY --link --from=version /out/net-tag.py /usr/local/lib/shellbox/net-tag
+COPY --link --from=version /out/etc/net-wrap /usr/local/bin/curl
+COPY --link --from=version /out/etc/net-wrap /usr/local/bin/wget
+COPY --link --from=version /out/etc/net-wrap /usr/local/bin/git
+COPY --link --from=version /out/agent.py /usr/local/bin/agent
+COPY --link --from=version /out/agents/ /usr/local/lib/shellbox/agents/
+COPY --link --from=version /out/shellboxd.py /usr/local/bin/shellboxd
 COPY --link --from=version /version /etc/shellbox/version
 EXPOSE 8770
 
