@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/proto/waE2E"
+	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/types"
 	"go.mau.fi/whatsmeow/types/events"
 )
@@ -399,5 +401,129 @@ func TestAJournalFromTheBridgeForgetsWhatOnlyTheBridgeKept(t *testing.T) {
 	_ = j.db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name = 'sent'").Scan(&n)
 	if n != 0 || j.Get("marker", "") != "" || j.Get("retry:X", "") != "{}" {
 		t.Fatalf("sent table %d, marker %q", n, j.Get("marker", ""))
+	}
+}
+
+func TestLogoutIsAnOwnerDoor(t *testing.T) {
+	setup(t)
+	s := server(t)
+	if r := req(t, s, "POST", "/admin/logout", readerKey, ""); r.StatusCode != 403 {
+		t.Fatalf("reader logged out: %d", r.StatusCode)
+	}
+	// no linked device in the test: nothing to log out of
+	if r := req(t, s, "POST", "/admin/logout", ownerKey, ""); r.StatusCode != 409 {
+		t.Fatalf("owner logout without a device: %d", r.StatusCode)
+	}
+}
+
+func TestLogoutClearsLocalStoreWhenOfflineOrRemoteFails(t *testing.T) {
+	setup(t)
+	s := server(t)
+	oldClient := waClient
+	oldLogout, oldConn, oldClear := logoutFn, waIsConnectedFn, clearLocalStoreFn
+	oldExit, oldDelay := exitFn, restartDelay
+	defer func() {
+		waClient = oldClient
+		logoutFn, waIsConnectedFn, clearLocalStoreFn = oldLogout, oldConn, oldClear
+		exitFn, restartDelay = oldExit, oldDelay
+	}()
+
+	jid := types.JID{User: OWN, Server: types.DefaultUserServer, Device: 1}
+	waClient = &whatsmeow.Client{Store: &store.Device{ID: &jid}}
+	exited := make(chan int, 2)
+	exitFn, restartDelay = func(code int) { exited <- code }, time.Millisecond
+
+	remoteCalls, localCalls := 0, 0
+	waIsConnectedFn = func() bool { return false }
+	logoutFn = func(context.Context) error { remoteCalls++; return nil }
+	clearLocalStoreFn = func(context.Context) error { localCalls++; return nil }
+
+	r := req(t, s, "POST", "/admin/logout", ownerKey, "")
+	if r.StatusCode != 200 || decode(t, r)["ok"] != true {
+		t.Fatalf("offline logout: %d", r.StatusCode)
+	}
+	if remoteCalls != 0 || localCalls != 1 {
+		t.Fatalf("offline calls: remote=%d local=%d", remoteCalls, localCalls)
+	}
+	if st := snapshot(); st.State != "logged_out" || st.Error != "Session cleared; generating new pairing QR." {
+		t.Fatalf("offline status: %+v", st)
+	}
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("offline exit: %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("offline logout did not schedule restart")
+	}
+
+	waIsConnectedFn = func() bool { return true }
+	logoutFn = func(context.Context) error { remoteCalls++; return errors.New("not connected") }
+	r = req(t, s, "POST", "/admin/logout", ownerKey, "")
+	if r.StatusCode != 200 || decode(t, r)["ok"] != true {
+		t.Fatalf("fallback logout: %d", r.StatusCode)
+	}
+	if remoteCalls != 1 || localCalls != 2 {
+		t.Fatalf("fallback calls: remote=%d local=%d", remoteCalls, localCalls)
+	}
+	if st := snapshot(); st.State != "logged_out" || st.Error != "Session cleared; generating new pairing QR." {
+		t.Fatalf("fallback status: %+v", st)
+	}
+	select {
+	case code := <-exited:
+		if code != 0 {
+			t.Fatalf("fallback exit: %d", code)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("fallback logout did not schedule restart")
+	}
+}
+
+func TestClientOutdatedRefreshesVersionAndRestarts(t *testing.T) {
+	setup(t)
+	s := server(t)
+	oldVer := store.GetWAVersion()
+	oldFetch := getLatestWAVersion
+	oldExit, oldDelay := exitFn, restartDelay
+	defer func() {
+		store.SetWAVersion(oldVer)
+		getLatestWAVersion = oldFetch
+		exitFn, restartDelay = oldExit, oldDelay
+	}()
+
+	exited := make(chan int, 1)
+	exitFn, restartDelay = func(code int) { exited <- code }, time.Millisecond
+	newer := store.WAVersionContainer{oldVer[0] + 1, 0, 0}
+	getLatestWAVersion = func(context.Context) (*store.WAVersionContainer, error) {
+		return &newer, nil
+	}
+
+	if refreshWAVersion(context.Background()) != true || store.GetWAVersion() != newer {
+		t.Fatalf("version did not advance to %v: %v", newer, store.GetWAVersion())
+	}
+	if refreshWAVersion(context.Background()) != false {
+		t.Fatal("equal version reported an update")
+	}
+
+	bump := store.WAVersionContainer{newer[0] + 1, 0, 0}
+	getLatestWAVersion = func(context.Context) (*store.WAVersionContainer, error) {
+		return &bump, nil
+	}
+	handler(&events.ClientOutdated{})
+	st := snapshot()
+	if st.State != "disconnected" || !strings.Contains(st.Error, "405") {
+		t.Fatalf("status after ClientOutdated: %+v", st)
+	}
+	conn := decode(t, req(t, s, "GET", "/admin/status", readerKey, ""))["connection"].(map[string]any)
+	if conn["state"] != "unreachable" || !strings.Contains(conn["error"].(string), "405") {
+		t.Fatalf("connection doc after ClientOutdated: %v", conn)
+	}
+	select {
+	case code := <-exited:
+		if code != 0 || store.GetWAVersion() != bump {
+			t.Fatalf("ClientOutdated exit=%d ver=%v", code, store.GetWAVersion())
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("ClientOutdated did not refresh and restart")
 	}
 }

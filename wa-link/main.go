@@ -181,6 +181,16 @@ func handler(evt interface{}) {
 			s.State = "disconnected"
 			s.Error = "Another WhatsApp Web session replaced this one."
 		})
+	case *events.ClientOutdated:
+		fmt.Fprintln(os.Stderr, "wa-link: WhatsApp rejected connection: client outdated (405)")
+		update(func(s *Status) {
+			s.State = "disconnected"
+			s.Error = "WhatsApp client version is outdated (405). Refreshing version and restarting."
+		})
+		go func() {
+			refreshWAVersion(context.Background())
+			restartSoon()
+		}()
 	case *events.LoggedOut:
 		// the phone unlinked this device; whatsmeow deletes the session. Exit, so the
 		// app starts a fresh wa-link that shows a new QR code.
@@ -189,7 +199,55 @@ func handler(evt interface{}) {
 	}
 }
 
-var restartDelay = 2 * time.Second
+var (
+	restartDelay         = 2 * time.Second
+	versionCheckInterval = 12 * time.Hour
+	getLatestWAVersion   = func(ctx context.Context) (*store.WAVersionContainer, error) {
+		return whatsmeow.GetLatestVersion(ctx, nil)
+	}
+)
+
+// refreshWAVersion: fetch the latest WhatsApp Web version and update store when newer.
+func refreshWAVersion(ctx context.Context) bool {
+	verCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	ver, err := getLatestWAVersion(verCtx)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "wa-link: version check failed:", err)
+		return false
+	}
+	if ver == nil {
+		return false
+	}
+	cur := store.GetWAVersion()
+	if cur.LessThan(*ver) {
+		store.SetWAVersion(*ver)
+		fmt.Fprintln(os.Stderr, "wa-link: updated WhatsApp Web version:", cur.String(), "->", ver.String())
+		return true
+	}
+	return false
+}
+
+// versionLoop: check for a newer WhatsApp Web version periodically and reconnect when updated.
+func versionLoop(ctx context.Context, client *whatsmeow.Client) {
+	ticker := time.NewTicker(versionCheckInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if refreshWAVersion(ctx) && client != nil && client.IsConnected() {
+				fmt.Fprintln(os.Stderr, "wa-link: reconnecting with updated WhatsApp Web version")
+				client.Disconnect()
+				if err := client.Connect(); err != nil {
+					fmt.Fprintln(os.Stderr, "wa-link: reconnect after version update failed:", err)
+					restartSoon()
+				}
+			}
+		}
+	}
+}
 
 // restartSoon: exit after a moment (so the status is seen); the app, or Docker's
 // restart policy, starts wa-link again and it shows a new QR code.
@@ -330,7 +388,8 @@ func main() {
 		StorageQuotaMb:      proto.Uint32(102400),
 	}
 
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	client, err := openClient(ctx, *storePath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "wa-link: store:", err)
@@ -346,6 +405,7 @@ func main() {
 	setRealSends(client)
 
 	go aboutLoop(ctx)
+	go versionLoop(ctx, client)
 
 	srv := &http.Server{Addr: *listen, Handler: routes(clients)}
 	go func() {
@@ -354,6 +414,8 @@ func main() {
 			exitFn(1)
 		}
 	}()
+
+	refreshWAVersion(ctx)
 
 	if client.Store.ID == nil {
 		qrChan, err := client.GetQRChannel(ctx)

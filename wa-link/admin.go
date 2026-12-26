@@ -5,11 +5,15 @@
 //	GET    /admin/qr            the current pairing code as PNG, 404 when none
 //	POST   /admin/older         history.go
 //	GET|POST|DELETE /admin/ignored  deleted and ignored chats (owner, journal.go)
+//	POST   /admin/logout        unlink this device and restart with a new QR code (owner)
 //	POST   /admin/media/download, GET|POST /admin/media/retry, GET /admin/media/<sha256>
 package main
 
 import (
+	"context"
+	"fmt"
 	"net/http"
+	"os"
 
 	"github.com/skip2/go-qrcode"
 )
@@ -76,6 +80,49 @@ func handleQR(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(png)
 }
 
+// handleLogout: Settings, WhatsApp, Log out. WhatsApp unlinks this device and whatsmeow
+// deletes the session; wa-link exits as after a LoggedOut event and starts with a new QR code.
+// When disconnected or remote logout fails, the local device store is still cleared so a
+// fresh pairing QR can be generated.
+func handleLogout(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, 405, map[string]string{"error": "POST only"})
+		return
+	}
+	if waClient == nil || waClient.Store == nil || waClient.Store.ID == nil {
+		writeJSON(w, 409, map[string]string{"error": "This device is not linked to a phone."})
+		return
+	}
+	errText := "You logged out in Settings."
+	if !waIsConnectedFn() {
+		if err := clearLocalStoreFn(r.Context()); err != nil {
+			writeJSON(w, 502, map[string]string{"error": err.Error()})
+			return
+		}
+		errText = "Session cleared; generating new pairing QR."
+	} else if err := logoutFn(r.Context()); err != nil {
+		fmt.Fprintln(os.Stderr, "wa-link: remote logout failed, clearing local store:", err)
+		if delErr := clearLocalStoreFn(r.Context()); delErr != nil {
+			writeJSON(w, 502, map[string]string{"error": delErr.Error()})
+			return
+		}
+		errText = "Session cleared; generating new pairing QR."
+	}
+	update(func(s *Status) { s.State = "logged_out"; s.Error = errText })
+	restartSoon()
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}
+
+// logoutFn, waIsConnectedFn, clearLocalStoreFn: whatsmeow hooks; tests replace them
+var (
+	logoutFn        = func(ctx context.Context) error { return waClient.Logout(ctx) }
+	waIsConnectedFn = func() bool { return waClient != nil && waClient.IsConnected() }
+	clearLocalStoreFn = func(ctx context.Context) error {
+		waClient.Disconnect()
+		return waClient.Store.Delete(ctx)
+	}
+)
+
 func registerAdmin(mux *http.ServeMux, clients map[string]Client) {
 	get := func(h http.HandlerFunc) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -90,6 +137,7 @@ func registerAdmin(mux *http.ServeMux, clients map[string]Client) {
 	mux.HandleFunc("/admin/qr", authed(clients, false, get(handleQR)))
 	mux.HandleFunc("/admin/older", authed(clients, false, handleOlder))
 	mux.HandleFunc("/admin/ignored", authed(clients, true, jr.handleIgnored))
+	mux.HandleFunc("/admin/logout", authed(clients, true, handleLogout))
 	mux.HandleFunc("/admin/media/download", authed(clients, false, handleDownload))
 	mux.HandleFunc("/admin/media/retry", authed(clients, false, handleRetry))
 	mux.HandleFunc("/admin/media/", authed(clients, false, get(handleMediaFile)))
