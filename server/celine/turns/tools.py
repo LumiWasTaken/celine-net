@@ -443,13 +443,14 @@ def _invalid(args: dict | None, arguments: str | None, spec, cfg) -> str | None:
         parts = []
         for m in sorted(missing):
             opts = (props.get(m) or {}).get("enum")
-            desc = (props.get(m) or {}).get("description", "")
+            desc = cfg.substitute((props.get(m) or {}).get("description", "")).strip().rstrip(".")
             hint = f" (one of {', '.join(map(str, opts))})" if opts else ""
-            parts.append(f"missing {m}{hint}" + (f": {cfg.substitute(desc)}" if desc else ""))
+            parts.append(f"missing {m}{hint}" + (f" ({desc})" if desc else ""))
         for u in sorted(unknown):
             near = _meant(u, sorted(missing), list(props))
             parts.append(f"{u} is not a parameter" + (f", did you mean {near}?" if near else ""))
-        return "; ".join(parts)
+        prefix = "received {}: " if not args else ""
+        return prefix + "; ".join(parts)
     return mistyped(args, spec.schema) or _marked(args)
 
 

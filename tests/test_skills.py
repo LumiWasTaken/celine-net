@@ -118,9 +118,10 @@ async def test_every_tool_is_offered_and_a_named_one_runs_without_a_load(store, 
     assert set(b.offered[0]) == {"skills__read_guide", "skills__load", "shell__type",
                                  "shell__read", "image_generator__generate_image"}
     assert "shell" not in CORE
-    assert b.offered[0]["shell__type"] == {"name": "shell__type", "description":
-                                           "Type it into User's terminal.",
-                                           "parameters": {"type": "object"}}
+    assert b.offered[0]["shell__type"] == {
+        "name": "shell__type", "description": "Type it into User's terminal.",
+        "parameters": {"type": "object", "properties": {"text": {"type": "string"}},
+                       "required": ["text"], "additionalProperties": False}}
     assert results[-1] == {"name": "shell__type", "state": "ok", "content": "typed ls"}
 
 

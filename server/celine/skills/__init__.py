@@ -146,16 +146,36 @@ class ToolSpec:
         return not self.schema.get("properties")
 
     def as_name(self) -> dict[str, Any]:
-        """Its name entry: the name, one line, open parameters (turns/tools.py checks a
-        call against the real schema); a bare tool in full."""
+        """Its name entry: the name, one line, and typed parameter names without
+        descriptions (turns/tools.py checks a call against the real schema); a bare tool
+        in full."""
         if self.bare:
             return self.as_wire()
         return {"type": "function",
                 "function": {"name": self.wire_name, "description": self.line,
-                             "parameters": {"type": "object"}}}
+                             "parameters": _slim_schema(self.schema)}}
 
 
 Mode = Literal["blocking", "detach"]
+
+
+def _slim_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Parameter names, types, enums and required list without per-parameter descriptions.
+    Keeps llama-server / XML / grammar tool parsers working on non-core tools while
+    keeping full parameter docs on demand in skills__load."""
+    out: dict[str, Any] = {}
+    for k, v in schema.items():
+        if k == "description":
+            continue
+        if k in ("properties", "$defs") and isinstance(v, dict):
+            out[k] = {pk: _slim_schema(pv) if isinstance(pv, dict) else pv for pk, pv in v.items()}
+        elif k == "items" and isinstance(v, dict):
+            out[k] = _slim_schema(v)
+        elif k == "anyOf" and isinstance(v, list):
+            out[k] = [_slim_schema(x) if isinstance(x, dict) else x for x in v]
+        else:
+            out[k] = v
+    return out
 
 
 def tool(*, mode: "Mode" = "blocking", read_only: bool = True,

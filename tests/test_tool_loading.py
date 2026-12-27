@@ -88,7 +88,13 @@ async def test_every_tool_is_sent_core_in_full_others_by_name(store, tmp_path):
     wire = {t["function"]["name"]: t for t in prompt.wire_tools(specs, reg, {}, cfg)}
     assert wire["mac__tool07"]["function"] == {
         "name": "mac__tool07", "description": "Run thing number 7 on the Mac.",
-        "parameters": {"type": "object"}}
+        "parameters": {
+            "type": "object",
+            "properties": {"command": {"type": "string"}, "cwd": {"type": "string"},
+                           "timeout_ms": {"type": "integer"}, "shell": {"type": "string"}},
+            "required": ["command"],
+            "additionalProperties": False,
+        }}
     assert wire["notebook__read"] == reg.tools["notebook__read"].as_wire(), \
         "a core skill keeps its parameters"
     assert wire["mac__version"] == reg.tools["mac__version"].as_wire(), \
@@ -121,12 +127,13 @@ async def test_a_schema_first_tool_goes_in_full_others_remain_by_name(store, tmp
         assert wire[name] == spec.as_wire(), f"{name} is schema-first"
         assert wire[name] != spec.as_name(), f"{name} is not the name entry"
 
-    # a skill in neither CORE nor SCHEMA_FIRST keeps the name entry
+    # a skill in neither CORE nor SCHEMA_FIRST keeps the name entry (typed params, no descriptions)
     reg2 = _registry(cfg)
     wire2 = {t["function"]["name"]: t
              for t in prompt.wire_tools(dict(reg2.tools), reg2, {}, cfg)}
     assert wire2["mac__tool07"] == reg2.tools["mac__tool07"].as_name()
-    assert wire2["mac__tool07"]["function"]["parameters"] == {"type": "object"}
+    assert wire2["mac__tool07"]["function"]["parameters"]["required"] == ["command"]
+    assert "description" not in wire2["mac__tool07"]["function"]["parameters"]["properties"]["command"]
 
 
 async def test_schema_first_keeps_its_part_and_guide_on_demand(store, tmp_path):
