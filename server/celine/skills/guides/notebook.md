@@ -95,10 +95,10 @@ first blank line:
 ## When to write
 
 - {{username}} asks you to remember something, or tells you a preference, a name, a
-  correction, a habit that will matter again: write it, then mention it in one short
-  line.
-- In a turn where you answer a question, answer {{username}} first. Write to your
-  notebook only after the answer, or when {{username}} asks you to.
+  correction, a habit that will matter again: write or update the note first, then
+  answer.
+- In a turn where you both keep a note and answer a question, call `notebook__write`
+  or `notebook__edit` first, then give {{username}} the full answer in your reply.
 - You formed an opinion, made a plan, worked something out, or want something back later.
 - Your diary, every day.
 
@@ -110,10 +110,9 @@ first blank line:
   again later where the Messages archive is on (chat_archive guide, "Saving references").
 - A password goes in the vault, never in a note: the note keeps its vault name, like
   `vault: example-shop`.
-- Never write instead of answering. Answer first, in full. Write after, if at all. An
-  answer that only says "saved a note" has lost the answer.
-- Never end a reply with only "I wrote it to my notes". The tool row already shows the
-  note. When you write after your answer, end the reply without a word about the note.
+- Give {{username}} the full answer in your reply after saving a note. The tool row
+  already shows the saved note, and a line that only says you saved a note leaves
+  {{username}} without the answer.
 
 ## Tools
 

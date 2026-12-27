@@ -764,10 +764,36 @@ async def branch(store, cid: str, message_id: str) -> dict | None:
 
 
 def final_words(c: sqlite3.Connection, turn_id: str) -> str:
-    """The agent's answer of a turn as it wrote it: its last reply that called no tool.
-    "" when it has none: what it said between tool calls is no answer."""
-    r = c.execute("SELECT content FROM messages m WHERE turn_id = ? AND role = 'assistant' "
-                  "AND coalesce(content, '') <> '' AND NOT EXISTS (SELECT 1 FROM tool_calls "
-                  "tc WHERE tc.message_id = m.id) ORDER BY created_at DESC, rowid DESC "
-                  "LIMIT 1", (turn_id,)).fetchone()
-    return r[0] if r else ""
+    """The agent's answer of a turn as it wrote it: its last reply after any mid-turn
+    delivery when that step called no tool, or its last non-empty step there when a
+    closing tool-free step said nothing. "" when the turn ended on a tool call, failed
+    mid-step or said nothing."""
+    from ..turns.store import _next_iteration
+    user_floor = c.execute(
+        "SELECT coalesce(max(rowid), 0) FROM messages WHERE turn_id = ? AND role = 'user'",
+        (turn_id,)).fetchone()[0]
+    last = c.execute(
+        "SELECT m.content, m.finish_reason, EXISTS (SELECT 1 FROM tool_calls tc "
+        "WHERE tc.message_id = m.id) AS called FROM messages m WHERE m.turn_id = ? AND "
+        "m.role = 'assistant' AND m.rowid > ? ORDER BY m.created_at DESC, m.rowid DESC "
+        "LIMIT 1", (turn_id, user_floor)).fetchone()
+    if last is None or last["finish_reason"] == "steer":
+        return ""
+    if not last["called"]:
+        if (last["content"] or "").strip():
+            return last["content"]
+        if last["finish_reason"] is None:
+            return ""
+    t = c.execute("SELECT state, iterations FROM turns WHERE id = ?",
+                  (turn_id,)).fetchone()
+    if t is None or t["state"] != "done":
+        return ""
+    if last["called"] and t["iterations"] <= _next_iteration(c, turn_id):
+        return ""
+    prior = c.execute(
+        "SELECT content FROM messages WHERE turn_id = ? AND role = 'assistant' "
+        "AND rowid > ? AND coalesce(finish_reason, '') <> 'steer' "
+        "AND trim(coalesce(content, ''), ' \t\n\r') <> '' "
+        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (turn_id, user_floor)).fetchone()
+    return prior[0] if prior else ""

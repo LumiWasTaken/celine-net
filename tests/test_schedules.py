@@ -27,10 +27,12 @@ from celine.core.ids import iso
 from celine.core.services import Services
 from celine.intercom import Intercom
 from celine.intercom.skill import IntercomSkill
+from celine.plans.skill import Plan
 from celine.schedules import Schedule, fill, runs as runs_mod
 from celine.schedules.runs import CHECKED, MISSED, Scheduler
 from celine.skills import Registry
 from celine.skills.conversations import PastConversations
+from celine.skills.mind import Mind
 from celine.skills.notebook import Notebook
 from celine.turns.dispatcher import Dispatcher
 from chat_fixtures import until, user_says
@@ -66,6 +68,8 @@ def _app(store, cfg, backend=None, llm=None):
     reg.add(Notebook(cfg))
     reg.add(PastConversations(cfg))
     reg.add(IntercomSkill(cfg))
+    reg.add(Plan(cfg))
+    reg.add(Mind(cfg))
     app = Services(cfg=cfg, store=store, registry=reg, llm=llm)
     app.dispatcher = SimpleNamespace(backend_factory=lambda: backend)
     app.intercom = Intercom(store)
@@ -937,8 +941,7 @@ async def test_the_api_ships_four_schedules_and_edits_previews_runs_and_deletes(
 
 
 class Writer(FakeBackend):
-    """A real run: a lead-in line beside the notebook__write of
-    the whole note, which ends its turn (the runner's quiet end). `script` maps words of
+    """A run scripted by substring match on the newest message: `script` maps words of
     the newest message to its step, a list of events or a callable that makes it."""
 
     def __init__(self, script: dict):
@@ -982,19 +985,21 @@ async def _one_run(store, cfg, backend, clock=None) -> dict:
 async def test_a_note_the_agent_wrote_is_the_result_not_the_line_beside_the_write(store, cfg):
     review = "# Self-review\n\nWent well: the search.\nDid not: the mail."
     backend = Writer({"Review the night": [TextDelta("Writing the review now."),
-                                           *_write(NOTE, review)]})
+                                           *_write(NOTE, review)],
+                      "Saved": [TextDelta("Done."), Done(reason="stop")]})
     row = await _one_run(store, cfg, backend)
     note = (cfg.agent.notebook / NOTE).read_text()
     assert note.endswith(review), "nothing is written over the note it wrote"
-    assert "Writing the review now" not in note
+    assert "Writing the review now" not in note and "Done." not in note
     assert row["result"] == review, "the note is the result the next run reads"
-    assert len(backend.calls) == 1, "its turn ended with the write, no step more"
+    assert len(backend.calls) == 2, "the write returns its result, then the closing step ends"
 
 
 async def test_a_run_page_shows_the_prompt_the_agent_got_and_its_times(store, cfg):
     from celine.schedules.api import asked, facts
     backend = Writer({"Review the night": [TextDelta("Writing the review now."),
-                                           *_write(NOTE, "# Self-review")]})
+                                           *_write(NOTE, "# Self-review")],
+                      "Saved": [TextDelta("Done."), Done(reason="stop")]})
     row = await _one_run(store, cfg, backend)
     got = await store.read(lambda c: asked(c, row["conversation_id"]))
     assert got.startswith("Review the night.") and len(got) > len("Review the night."), \
@@ -1005,10 +1010,15 @@ async def test_a_run_page_shows_the_prompt_the_agent_got_and_its_times(store, cf
 
 
 async def test_a_turn_that_ends_with_another_write_leaves_the_note_unwritten(store, cfg):
-    """Its lead-in beside a write of another note is no answer: the note is not written,
-    the run says so, the lead-in stays its result as it came."""
-    backend = Writer({"Review the night": [TextDelta("Merged the notes:"),
-                                           *_write("thoughts/x.md", "The merge.")]})
+    """Its lead-in beside a tool call that ends the turn without writing the note is no
+    final answer: the note is not written, the run says so, the lead-in stays its result."""
+    backend = Writer({"Review the night": [
+        TextDelta("Merged the notes:"),
+        ToolCallDelta(index=0, id="p", name="plan__set", arguments=json.dumps(
+            {"steps": [{"title": "Ask", "checkpoint": "ask"}]})),
+        ToolCallDelta(index=1, id="s", name="plan__step", arguments=json.dumps(
+            {"step": 1, "state": "done"})),
+        Done(reason="tool_calls")]})
     row = await _one_run(store, cfg, backend)
     assert not (cfg.agent.notebook / NOTE).exists()
     assert row["state"] == "done" and row["result"] == "Merged the notes:"
@@ -1018,6 +1028,8 @@ async def test_a_turn_that_ends_with_another_write_leaves_the_note_unwritten(sto
 
 @pytest.mark.parametrize("later, args, says", [
     ("notebook__read", {"path": NOTE}, ""),
+    ("mind__set_status", {"text": "done"}, ""),
+    ("mind__feel", {"emotion": "curious", "strength": 0.5, "why": "reviewed"}, ""),
     ("notebook__write", {"path": "thoughts/x.md", "content": "x", "summary": "x"},
      f"The note {NOTE} may miss what the run did after it last wrote it."),
 ])
@@ -1025,7 +1037,7 @@ async def test_a_note_the_agent_wrote_then_went_on_past_is_the_result_and_the_ru
         store, cfg, monkeypatch, later, args, says):
     """The agent writes the note, makes one more call, then answers with a correction: the
     note is the result, untouched; a call that changes something after the write leaves the
-    run's quiet reason saying the note may miss it, a read leaves none."""
+    run's quiet reason saying the note may miss it, a read or mood call leaves none."""
     from celine.skills.notebook import unstamped
     from celine.turns import store as turns
     clock = Clock(datetime(2026, 10, 10, 4, tzinfo=UTC))
@@ -1039,8 +1051,9 @@ async def test_a_note_the_agent_wrote_then_went_on_past_is_the_result_and_the_ru
         return [ToolCallDelta(index=0, id="r", name=later, arguments=json.dumps(args)),
                 Done(reason="tool_calls")]
     steps = iter([call_it, lambda: [TextDelta("corrected diagnosis"), Done(reason="stop")]])
-    backend = Writer({"Review the night": _write(NOTE, draft),     # no text: it goes on
-                      "Saved": lambda: next(steps)(), "Diagnosis": lambda: next(steps)()})
+    backend = Writer({"Review the night": _write(NOTE, draft),
+                      "Saved": lambda: next(steps)(), "Diagnosis": lambda: next(steps)(),
+                      "Shown:": lambda: next(steps)(), "Noted.": lambda: next(steps)()})
     row = await _one_run(store, cfg, backend, clock)
     assert (row["state"], row["result"], row["error"]) == ("done", draft, None)
     assert row["reason"] == says
@@ -1065,7 +1078,8 @@ async def test_a_note_the_agent_wrote_again_keeps_its_text_not_the_closing_line(
     note.parent.mkdir(parents=True, exist_ok=True)
     note.write_text(review)
     backend = Writer({"Review the night": [TextDelta("Got the whole picture now."),
-                                           *_write(NOTE, review)]})
+                                           *_write(NOTE, review)],
+                      "Saved": [TextDelta("Done."), Done(reason="stop")]})
     row = await _one_run(store, cfg, backend)
     from celine.skills.notebook import unstamped
     assert unstamped(note.read_text()) == review, "the note the agent wrote stays as it wrote it"
@@ -1091,7 +1105,8 @@ async def test_a_log_note_the_agent_adds_to_gives_only_what_it_added(store, cfg)
     backend = Writer({"Review the night": [TextDelta("Adding tonight."), *[
         ToolCallDelta(index=0, id="w", name="notebook__write", arguments=json.dumps(
             {"path": NOTE, "content": added, "mode": "append",
-             "summary": "Reviews."})), Done(reason="tool_calls")]]})
+             "summary": "Reviews."})), Done(reason="tool_calls")]],
+        "Saved": [TextDelta("Done."), Done(reason="stop")]})
     row = await _one_run(store, cfg, backend)
     assert note.read_text().endswith("The night before.\n" + added), "nothing more appended"
     assert row["result"] == added.strip(), "the result is tonight's part"

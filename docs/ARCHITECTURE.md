@@ -1240,9 +1240,10 @@ whole, `step(n, state)` moves one. Every change appends `plan.state` {plan} to t
 conversation and, for a mission, `mission.state`. A step with a model switches the
 conversation to it when it becomes doing (`flow.follow_model`). The user speaking there
 clears `waiting` (`answered_sync`). The agent's request carries the plan in its tail every turn
-(`flow.block`). The runner's continue rule (`turns/runner.py`): a step whose calls are all
-`needs_answer=False` (notebook and mind writes, `skills.ToolSpec`) with answer text ends the turn only when no step is open or
-it waits; a `plan__step` that reached an ask checkpoint ends the turn at once.
+(`flow.block`). The runner's stop rule (`turns/runner.py`): every tool call returns its result to the next
+step except a `plan__step` that reached an ask checkpoint or `missions__wait`, which ends
+the turn at once; when an earlier step of the turn already spoke, an empty closing step is
+dropped cleanly.
 
 `routines` (`schedules/skill.py`): `list(night, runs)`, `read(name)`, `write(name,
 label, prompt, time|cron, role, on, note, after, wall_minutes)` and `run(name)`. `list`
@@ -1641,12 +1642,13 @@ its lines land as intercom messages from `system:<reviewer>` (the file's name wi
 final answer. The run is over when its conversation and its sub-agents are quiet and
 every sub-agent has reported. The result is written to `note` with `notebook__write`: a
 note that was there gets the answer appended under "## <date> <label>"; a note it wrote
-itself is the result and the app writes nothing over it. A turn that ends with a tool
-call that is not the note's write has no answer: the run is done with the lead-in beside
-that call as its result, the note is not written, and the run's `error` says so. A note
-it wrote and then went on past (ok tool calls after its last write of it, the note older
-than the last of them) is the result still, and the run's `error` says how many calls
-came after it.
+itself is the result and the app writes nothing over it. A turn that ends on a tool
+call without a closing reply and without writing the note has no final answer: the run is
+done with the lead-in beside that call as its result, the note is not written, and the
+run's `error` says so. A note it wrote and then went on past (ok mutating tool calls
+after its last write of it, `mind__set_status` and `mind__feel` excluded, the note older
+than the last of them) is the result still, and the run's `reason` says the note may miss
+what the run did after it last wrote it.
 
 **When a run fails.** A run is never re-asked or rewritten. When its turn fails and the
 Router says the role's model cannot answer (unreachable, or none set), the run is `waiting`

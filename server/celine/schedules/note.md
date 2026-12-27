@@ -1,1 +1,1 @@
-, and it is written to {{path}} as it is: the facts in your own words, no citations and no list of sources or links. A note you write there yourself with notebook__write is the result instead, and nothing is written over it
+, and it is written to {{path}} as it is: the facts in your own words, plain text without citations or a list of links. When you write {{path}} yourself with notebook__write or notebook__edit, that file is the run's result and stays untouched, so after saving it a brief closing line ends the run

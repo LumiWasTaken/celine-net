@@ -1,6 +1,7 @@
-"""The turn loop's ends: a step with an answer and a note ends the turn, a tool that fails
-twice the same way is out, a step runs at most 12 calls, no tool goes out as an empty
-stub, and Continue on a capped turn gets a fresh budget."""
+"""The turn loop's ends: every tool call returns its result to the next step, an empty
+closing step after an earlier step spoke is dropped cleanly, a tool that fails the same
+way stays usable, a step runs every call, no tool goes out as an empty stub, and Continue
+on a capped turn gets a fresh budget."""
 from __future__ import annotations
 
 import json
@@ -54,7 +55,7 @@ class Notebook:
     name = "notebook"
     description = "Her notes."
 
-    @tool(read_only=False, needs_answer=False)
+    @tool(read_only=False)
     async def write(self, ctx, path: str, text: str) -> ToolResult:
         """Write a note."""
         return ToolResult(f"wrote {path}")
@@ -103,18 +104,97 @@ async def _results(store) -> list[tuple[str, str, str]]:
         "m.id = tc.result_message_id ORDER BY tc.rowid")])
 
 
-async def test_an_answer_with_a_note_written_ends_the_turn_in_one_step(store, cfg):
+async def test_an_answer_with_a_note_written_runs_the_next_step(store, cfg):
     reg = _registry(cfg, Notebook())
     cid = await conversations.create(store)
-    b = Replies([[TextDelta("Sure, noted."), *_calls(
-        ("notebook__write", {"path": "a.md", "text": "x"}))]])
+    b = Replies([[TextDelta("Saving that."), *_calls(
+        ("notebook__write", {"path": "a.md", "text": "x"}))],
+        [TextDelta("Saved a.md for you."), Done(reason="stop")]])
     turn = await _run(store, cfg, reg, cid, b)
-    assert len(b.calls) == 1
+    assert len(b.calls) == 2
+    tools = [m for m in b.calls[1] if m["role"] == "tool"]
+    assert [t["content"] for t in tools] == ["wrote a.md"]
     state, texts = await store.read(lambda c: (
         c.execute("SELECT state FROM turns WHERE id=?", (turn["id"],)).fetchone()[0],
         [r[0] for r in c.execute("SELECT content FROM messages WHERE role='assistant' AND "
-                                 "conversation_id=?", (cid,))]))
-    assert state == "done" and texts == ["Sure, noted."]
+                                 "conversation_id=? ORDER BY rowid", (cid,))]))
+    assert state == "done" and texts == ["Saving that.", "Saved a.md for you."]
+
+
+async def test_an_empty_closing_step_after_an_earlier_step_spoke_drops_cleanly(store, cfg):
+    from celine.conversations import tree, view
+    reg = _registry(cfg, Notebook())
+    cid = await conversations.create(store)
+    b = Replies([[TextDelta("Sure, noted."), *_calls(
+        ("notebook__write", {"path": "a.md", "text": "x"}))],
+        [Done(reason="stop")]])
+    turn = await _run(store, cfg, reg, cid, b)
+    assert len(b.calls) == 2
+    state, texts, errs, line, final = await store.read(lambda c: (
+        c.execute("SELECT state FROM turns WHERE id=?", (turn["id"],)).fetchone()[0],
+        [r[0] for r in c.execute("SELECT content FROM messages WHERE role='assistant' AND "
+                                 "conversation_id=? ORDER BY rowid", (cid,))],
+        c.execute("SELECT count(*) FROM events WHERE conversation_id=? AND type='error'",
+                  (cid,)).fetchone()[0],
+        conversations.last_line(c, tree.leaf(c, cid)),
+        tree.final_words(c, turn["id"]),
+    ))
+    assert state == "done" and errs == 0
+    assert texts == ["Sure, noted."]
+    assert line == "Sure, noted." and final == "Sure, noted."
+    assert (await view.snapshot(store, cid))["unanswered"] is None
+
+
+async def test_a_reasoning_only_closing_step_after_an_earlier_step_spoke_keeps_the_answer(
+        store, cfg):
+    from celine.backends.base import ReasoningDelta
+    from celine.conversations import tree, view
+    reg = _registry(cfg, Notebook())
+    cid = await conversations.create(store)
+    b = Replies([[TextDelta("Sure, noted."), *_calls(
+        ("notebook__write", {"path": "a.md", "text": "x"}))],
+        [ReasoningDelta("Already answered."), Done(reason="stop")]])
+    turn = await _run(store, cfg, reg, cid, b)
+    assert len(b.calls) == 2
+    state, rows, line, final = await store.read(lambda c: (
+        c.execute("SELECT state FROM turns WHERE id=?", (turn["id"],)).fetchone()[0],
+        [(r[0], r[1]) for r in c.execute(
+            "SELECT content, reasoning FROM messages WHERE role='assistant' AND "
+            "conversation_id=? ORDER BY rowid", (cid,))],
+        conversations.last_line(c, tree.leaf(c, cid)),
+        tree.final_words(c, turn["id"]),
+    ))
+    assert state == "done"
+    assert rows == [("Sure, noted.", None), ("", "Already answered.")]
+    assert line == "Sure, noted." and final == "Sure, noted."
+    assert (await view.snapshot(store, cid))["unanswered"] is None
+
+
+async def test_a_mid_turn_user_message_still_requires_its_own_reply(store, cfg):
+    from celine.conversations import tree, view
+
+    class ArriveWhileWriting:
+        name = "notebook"
+        description = "Notes."
+
+        @tool(read_only=False)
+        async def write(self, ctx, path: str, text: str) -> ToolResult:
+            """Write a note."""
+            await user_says(ctx.store, ctx.conversation_id, "one more question")
+            return ToolResult(f"wrote {path}")
+
+    reg = _registry(cfg, ArriveWhileWriting())
+    cid = await conversations.create(store)
+    b = Replies([[TextDelta("First answer."), *_calls(
+        ("notebook__write", {"path": "a.md", "text": "x"}))],
+        [Done(reason="stop")]])
+    turn = await _run(store, cfg, reg, cid, b)
+    row = await store.read(lambda c: dict(c.execute(
+        "SELECT state, reason_code FROM turns WHERE id=?", (turn["id"],)).fetchone()))
+    assert row == {"state": "failed", "reason_code": "empty_reply"}
+    assert await store.read(lambda c: tree.final_words(c, turn["id"])) == ""
+    told = (await view.snapshot(store, cid))["unanswered"]
+    assert told is not None and told["state"] == "failed" and told["turn_id"] == turn["id"]
 
 
 async def test_a_tool_that_fails_the_same_way_stays_usable(store, cfg):

@@ -54,14 +54,13 @@ sooner with END alone on its last line; then it is asked for its final answer. T
 final answer is the result. With `note` the app writes it to that notebook path; a note
 that is there already gets it appended under "## <date> <label>" (run_date). A note it
 wrote itself (a notebook__write or notebook__edit of that path that ended ok in the run)
-is the result instead, and the app writes nothing over it (only what it
-added, when it added to its end). The agent's words beside the write are a lead-in, not the
-result (a turn ends with that step, skills.ToolSpec needs_answer). A turn that ends with
-a tool call that is not the note's write has no answer: the run is done with the lead-in
-as its result, the note is not written, and the run's `error` says so. A note it wrote
-and then went on past (ok tool calls after its last write of it, the note older than the
-last of them) is the result still, and the run's `error` says how many calls came after
-it. The run is over
+is the result, and the app writes nothing over it (only what it added, when it added to
+its end); its closing reply is left out of the note. A turn that ends on a tool call
+without a closing reply and without writing the note has no final answer: the run is
+done with the lead-in as its result, the note is not written, and the run's `error` says
+so. A note it wrote and then went on past (ok mutating tool calls after its last write of
+it, the note older than the last of them) is the result still, and the run's `reason`
+says the note may miss what came after. The run is over
 when its conversation and its sub-agents are quiet and every sub-agent has reported
 (looked at after every turn or job end, the dispatcher's `on_end`). Every run first keeps the
 night's backups (schedules/backups.py: once a night, the later runs find them made).
@@ -1053,8 +1052,8 @@ class Scheduler:
 
     async def _stale(self, cid: str, note: str) -> str | None:
         """`note`, which the run wrote: the sentence when ok calls that change something
-        (no read, no plan step) ran after its last write of it and the note is older than
-        the last of them; else None."""
+        (reads, plan steps, mind__set_status and mind__feel left out) ran after its last
+        write of it and the note is older than the last of them; else None."""
         rows = await self.app.store.read(lambda c: c.execute(
             "SELECT tc.name, tc.arguments, tc.finished_at FROM tool_calls tc JOIN messages m "
             "ON m.id = tc.message_id WHERE m.conversation_id=? AND tc.state='ok' ORDER BY "
@@ -1064,7 +1063,8 @@ class Scheduler:
         for name, args, at in rows:
             if name in ("notebook__write", "notebook__edit") and _of_note(args, note):
                 last = None
-            elif not name.startswith("plan__") and (
+            elif not name.startswith("plan__") and name not in (
+                    "mind__set_status", "mind__feel") and (
                     (spec := tools.get(name)) is None or spec.mutating):
                 last = at
         if last is None or self._note_touched(note, last):

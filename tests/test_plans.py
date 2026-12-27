@@ -67,7 +67,7 @@ class Notebook:
     name = "notebook"
     description = "Her notes."
 
-    @tool(read_only=False, needs_answer=False)
+    @tool(read_only=False)
     async def write(self, ctx, path: str, text: str) -> ToolResult:
         """Write a note."""
         return ToolResult(f"wrote {path}")
@@ -90,7 +90,7 @@ def _last_user(messages) -> str:
         b.get("text", "") for b in content)
 
 
-async def test_a_note_does_not_end_the_turn_while_a_step_is_open(store):
+async def test_a_plan_rides_in_the_request_as_steps_and_notes_run(store):
     cfg = load()
     cid = await conversations.create(store)
     await plans.save(store, cid, "", plans.clean(["Design", "Build"]))
@@ -98,7 +98,7 @@ async def test_a_note_does_not_end_the_turn_while_a_step_is_open(store):
                   *_calls(("notebook__write", {"path": "a.md", "text": "x"}))],
                  [TextDelta("Built."), Done(reason="stop")]])
     await _turn(store, cfg, cid, b)
-    assert len(b.calls) == 2, "it kept going after the note"
+    assert len(b.calls) == 2, "the tool result returned to the next step"
     assert "[>] 1. Design" in _last_user(b.calls[0]), "the plan is in its request"
 
 

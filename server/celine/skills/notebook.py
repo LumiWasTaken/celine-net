@@ -263,7 +263,7 @@ class Notebook:
         p = self._resolve(path, folder)
         return p, p.relative_to(self.root.resolve()).as_posix()
 
-    @tool(read_only=False, destructive=True, needs_answer=False)
+    @tool(read_only=False, destructive=True)
     async def write(
         self,
         ctx: ToolContext,
@@ -277,8 +277,8 @@ class Notebook:
         """Write one note. `replace` creates the note or replaces all its text. `append`
         adds text to its end. To change some lines, use notebook__edit. Write what
         {{username}} asks you to remember, their preferences and corrections, your plans,
-        your diary. Do not copy chat messages: keep references. Answer first, then write,
-        and do not end your reply with only a line that you wrote it. You cannot write
+        your diary. Do not copy chat messages: keep references. Write or update the note
+        first, then give {{username}} the full answer in your reply. You cannot write
         {{username}}'s notes. Head lines right under the first line steer a note:
         `keys: ram, laptop` loads it when one comes up, `load: always`, `class:
         public, informal, nsfw or sensitive`."""
@@ -352,7 +352,7 @@ class Notebook:
                                                     "owner": self.owner(path),
                                                     "class": class_line(text)})
 
-    @tool(read_only=False, destructive=True, needs_answer=False)
+    @tool(read_only=False, destructive=True)
     async def edit(
         self,
         ctx: ToolContext,

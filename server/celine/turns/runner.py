@@ -184,6 +184,11 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
     cap = int(cfg.r("max_tool_iterations"))
     # a quiet turn shows only its tool calls: its text is never streamed
     quiet = bool(turn.get("quiet"))
+    reopen_id = reopen["message_id"] if reopen else None
+    last_user = max((i for i, m in enumerate(chain) if m["role"] == "user"), default=-1)
+    prior_said = any(m["turn_id"] == tid and m["role"] == "assistant"
+                     and m["id"] != reopen_id and (m["content"] or "").strip()
+                     for m in chain[last_user + 1:])
     grown = False                  # tool results appended since the last build
     emergency = False              # one emergency pass per run
     base = int(turn.get("cap_base") or 0)    # a Continue on a capped turn starts here
@@ -212,6 +217,8 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
                                              tool_turn["max_output_tokens"])
                 context.add_wire(messages, context.user_wire(cfg, taken, cid))
                 parent = taken[-1]["id"]
+                if any(m["role"] == "user" for m in taken):
+                    prior_said = False
                 grown = True
 
         # between steps: the next request would pass 85 % of the window -> age this
@@ -231,7 +238,8 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
         estimate = counter.request(step, step_tools)
         await prompt.keep_request(cfg, cid, pieces, step, step_tools)
         out = await _stream_one(store, cid, tid, parent, backend, step, step_tools,
-                                token, iteration, reopen=reopen, quiet=quiet)
+                                token, iteration, reopen=reopen, quiet=quiet,
+                                prior_said=prior_said)
         reopen, reopen_tail = None, []
         if isinstance(out, _Overflow) and emergency:
             # still too long after the emergency pass: nothing is left to shorten
@@ -271,7 +279,12 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
         # a known secret in its arguments (a key, a vault password) is masked before the
         # call is stored or read (errors.mask)
         calls = [{**c, "arguments": mask(c["arguments"])} for c in calls]
-        parent = mid
+        if (iteration > 0 and prior_said and done is not None and done.reason != "steer"
+                and not token.cancelled and not calls and not text and not thinking):
+            if await tree.drop_empty(store, cid, mid):
+                mid = None
+        if mid is not None:
+            parent = mid
         await _record_usage(store, cid, tid, iteration, backend, counter, estimate, done,
                             mid)
         counter = tokens.counter(backend)      # the model that answered, from now on
@@ -280,12 +293,14 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
             await _stopped(store, tid, cid, token)
             return
         if not calls and done is not None and done.reason == "steer":
+            prior_said = prior_said or bool(text.strip())
             iteration += 1                  # the next step's take lands the message
             continue
         if not calls:
             cut = "length" if done is not None and done.reason == "length" else None
-            await _verify_citations(store, cfg, cid, mid, text, thinking, messages, kbs,
-                                    hidden)
+            if mid is not None:
+                await _verify_citations(store, cfg, cid, mid, text, thinking, messages, kbs,
+                                        hidden)
             # the answer had fully streamed: a Stop now only cancelled the check
             reason, code = ("cut off at the reply limit", "cut_length") if cut else \
                 (None, None)
@@ -296,8 +311,8 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
         if not await turns.transition(store, tid, cid, "tools"):
             return                          # stopped: the calls are not run
         await turns.record_tool_calls(store, cid, mid, [_with_flags(c, registry) for c in calls])
-        # the text before its calls is shown too (an answer, then a note): the same
-        # check, after the calls are recorded so a restart during it keeps them
+        # the text before its calls is shown too: the same check, after the calls are
+        # recorded so a restart during it keeps them
         text = await _verify_citations(store, cfg, cid, mid, text, thinking, messages, kbs,
                                        hidden)
         # `request`: what was just sent, the guard's view of the outside text in it
@@ -311,32 +326,20 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
             return
 
         # where its plan stops it: a step marked ask was done (its text is the
-        # question, the user's answer starts the next turn); a mission's wait (the wake
-        # it booked starts the next one); its answer with only a note beside it while no
-        # step is open
+        # question, the user's answer starts the next turn), or a mission's wait (the
+        # wake it booked starts the next one)
         plan = await plan_flow.current(store, cid)
         waits = [c["id"] for c in calls if c["name"] == WAIT]
-        if plan_flow.stops(plan, calls) or (waits and await _all_ok(store, waits)) or (
-                text.strip() and all(_aside(registry, c["name"]) for c in calls) and
-                not plan_flow.keeps_going(plan) and
-                await _all_ok(store, [c["id"] for c in calls])):
+        if plan_flow.stops(plan, calls) or (waits and await _all_ok(store, waits)):
             await turns.transition(store, tid, cid, "done")
             return
         # the step as stored, in the bytes every later build sends (context.step_wire):
         # the next request starts with what the server cached
         messages += await context.step_wire(store, cfg, cid, mid)
         parent = await turns.step_tail(store, mid)
+        prior_said = prior_said or bool(text.strip())
         iteration += 1
         grown = True
-
-
-def _aside(registry, name: str) -> bool:
-    """A call that needs no answer (skills.ToolSpec needs_answer False): a step with
-    answer text whose calls are all such, and all ran ok, ends the turn with its step
-    (the answer is not written a second time), unless a step of its plan is open
-    (plans/flow.keeps_going): then it keeps going."""
-    spec = registry.get(name) if registry is not None else None
-    return spec is not None and not spec.needs_answer
 
 
 async def _all_ok(store, ids: list[str]) -> bool:
@@ -515,7 +518,8 @@ class _Overflow:
 
 
 async def _stream_one(store, cid, tid, parent, backend, messages, tools, token,
-                      iteration=0, reopen: dict | None = None, quiet: bool = False):
+                      iteration=0, reopen: dict | None = None, quiet: bool = False,
+                      prior_said: bool = False):
     """-> (message id, text, thinking, calls, Done or None), or None when the backend
     failed (recorded), or _Overflow when the request did not fit (the caller compacts
     and tries again, or gives up). `reopen` continues an existing reply in place: its
@@ -676,8 +680,10 @@ async def _stream_one(store, cid, tid, parent, backend, messages, tools, token,
                                         thinking=done.thinking if done else None)
     if token.cancelled and not any(s["name"] for s in acc.values()):
         mid = await _left(store, cid, mid, parts, thinking)
-    if done and not token.cancelled and not quiet and not "".join(parts) and \
-            not thinking and not any(s["name"] for s in acc.values()):
+    answered = iteration > 0 and prior_said and (done is None or done.reason != "steer")
+    if done and not token.cancelled and not quiet and not answered and \
+            not "".join(parts).strip() and not thinking and \
+            not any(s["name"] for s in acc.values()):
         # (a quiet turn that ends saying nothing has simply done its calls)
         msg = "The model sent an empty reply."
         await store.append_event(cid, ERROR, {"code": "empty_reply", "message": msg,

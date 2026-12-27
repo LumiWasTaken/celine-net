@@ -78,11 +78,13 @@ export function useMessageActions(
   const show = (p: Panel) => { setMade(m => (m.has(p) ? m : new Set(m).add(p))); setPanel(p) }
   const [refused, setRefused] = useState<string | null>(null)
   const fromAgent = message.role === 'assistant'
-  const speechAction = useReplySpeech(message.id, conversationId, fromAgent ? message.content : '',
+  const target = (steps ? [...steps].reverse().find(s => s.content.trim()) : undefined) ?? message
+  const text = steps?.map(s => s.content.trim()).filter(Boolean).join('\n\n') || message.content
+  const speechAction = useReplySpeech(message.id, conversationId, fromAgent ? text : '',
     running, fromAgent && turn?.state === 'done', last && fromAgent)
   // More like this: the server says whether it is a sample now
-  const [sample, setSample] = useState(!!message.sample)
-  useEffect(() => setSample(!!message.sample), [message.sample])
+  const [sample, setSample] = useState(!!target.sample)
+  useEffect(() => setSample(!!target.sample), [target.sample])
   const tryIt = (fn: () => Promise<unknown>) => { setRefused(null); void fn().catch(e => setRefused(errorText(e))) }
 
   // the versions; its last reply asks again once its turn ends, so Regenerate's new
@@ -102,7 +104,7 @@ export function useMessageActions(
     const next = sib?.siblings[sib.index + dir]
     if (next && !running) { keep(message.id); tryIt(() => conversationApi.version(conversationId, next.id)) }
   }
-  const copy = () => copyIt(message.content)
+  const copy = () => copyIt(text)
   const branch = () => tryIt(async () => {
     const c = await chatApi.branch(conversationId, message.id)
     nav.go({ section: 'celine', conversation: c.id })
@@ -110,14 +112,14 @@ export function useMessageActions(
 
   if (writing || !conversationId) return { overlays: null }
   // a background job's result is the app's message, not yours to edit
-  const editable = !closed && !running && ((fromAgent && !!message.content.trim()) || (message.role === 'user' && message.intercom?.kind !== 'job'))
+  const editable = !closed && !running && ((fromAgent && !!target.content.trim()) || (message.role === 'user' && message.intercom?.kind !== 'job'))
   // the server makes a new version beside a message under another; its first message (a
   // chat it started) has none to answer
   const regen = fromAgent && !closed && !running && message.parent_id !== null
   const regenerate = () => { keep(message.id); tryIt(() => conversationApi.retry(conversationId, message.id)) }
   // a turn that stopped or was cut off picks up where it ended
   const canContinue = fromAgent && !closed && last && !running && !!turn?.continuable?.ok
-  const lovable = fromAgent && !!message.content.trim()
+  const lovable = fromAgent && !!target.content.trim()
   const work = calls.filter(c => !c.name.startsWith('skills__')).length > 0 ? calls : []
 
   const all: MenuItem[] = [
@@ -128,9 +130,9 @@ export function useMessageActions(
     ...(sib && !running && sib.index < sib.count - 1 ? [{ label: 'Next version', icon: ChevronRight, onSelect: () => go(1) }] : []),
     'sep',
     ...(canContinue ? [{ label: 'Continue', icon: Play, onSelect: () => tryIt(() => conversationApi.continueTurn(conversationId, turn!.id)) }] : []),
-    ...(!closed && !running && message.content.trim() ? [{ label: 'Branch from here', icon: GitBranch, onSelect: branch }] : []),
+    ...(!closed && !running && text.trim() ? [{ label: 'Branch from here', icon: GitBranch, onSelect: branch }] : []),
     ...(lovable ? [{ label: 'More like this', icon: Heart, current: sample, title: 'Keep it as a sample, so more replies sound like this',
-                     onSelect: () => tryIt(async () => setSample((await conversationApi.sample(conversationId, message.id, !sample)).sample)) }] : []),
+                     onSelect: () => tryIt(async () => setSample((await conversationApi.sample(conversationId, target.id, !sample)).sample)) }] : []),
     ...(fromAgent && work.length ? [{ label: 'Activity', icon: Activity, onSelect: () => show('activity') }] : []),
     ...(thoughts ? [{ label: thoughts.title, icon: Brain, onSelect: () => show('thoughts') }] : []),
     ...(steps ? [{ label: sawTitle, icon: Eye, onSelect: () => setSaw(true) }] : []),
@@ -141,7 +143,7 @@ export function useMessageActions(
   return {
     versions: sib ? { at: sib.index + 1, total: sib.count, onPrev: () => go(-1), onNext: () => go(1) } : undefined,
     actions: <>
-      {fromAgent && !running && !!message.content.trim() && speechAction}
+      {fromAgent && !running && !!text.trim() && speechAction}
       {regen && <IconButton icon={RefreshCw} label="Regenerate" size="sm" onClick={regenerate} />}
       {editable && <IconButton icon={Pencil} label="Edit" size="sm" onClick={onEdit} />}
       <IconButton icon={copied ? Check : Copy} label={copied ? 'Copied' : 'Copy'} size="sm" onClick={() => void copy()} />

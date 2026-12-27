@@ -271,6 +271,7 @@ export function Transcript(
 
   function renderReply(seg: Extract<Segment, { kind: 'reply' }>) {
     const lastM = seg.msgs.at(-1)!
+    const editM = [...seg.msgs].reverse().find(m => m.content.trim()) ?? lastM
     // the next step of this reply is on its way (Regenerate on a step, Continue): its dots here
     const waitsHere = joins && seg === segments.at(-1)
     const writingHere = waitsHere || seg.msgs.some(m => m.id === liveId)
@@ -285,13 +286,13 @@ export function Transcript(
     // thinks with no words yet: one shimmering "Thinking".
     const thinkingNow = writingHere && live?.phase === 'thinking' && !lastM.content
     const at = seg.msgs[0]!.created_at
-    const edit = replyEdit(lastM)
+    const edit = replyEdit(editM)
     return (
       <div key={seg.msgs[0]!.id} data-id={seg.msgs[0]!.id} ref={arrive(seg.msgs[0]!, writingHere)} className="msg-agent">
-        <Line t={t} m={lastM} steps={seg.msgs} calls={calls} sawTitle={sawTitle}
+        <Line t={t} m={lastM} editTarget={editM} steps={seg.msgs} calls={calls} sawTitle={sawTitle}
               writing={writingHere} thoughts={hide_thinking ? thoughtsOf(seg.msgs) : null}
               face={faceOf(writingHere)} time={<Stamp at={at} />}>
-          {edit ? <Editor conversationId={conversationId!} message={lastM} onClose={() => setEditing(null)} /> : (
+          {edit ? <Editor conversationId={conversationId!} message={editM} onClose={() => setEditing(null)} /> : (
             <ToolSheets calls={calls}><div className="reply">
               {!hide_thinking && reasoning && (
                 <Fold key={String(collapse_thinking)} title={thoughtsTitle} icon={Brain} defaultOpen={!collapse_thinking}
@@ -433,16 +434,16 @@ export function Transcript(
 
 /** one message, the kit's Message with its actions (MessageActions): the versions, the
     row's buttons, the menu and what they open */
-function Line({ t, m, steps, calls, writing = false, thoughts = null, sawTitle, children, ...kit }: {
-  t: T; m: Message; steps?: Message[]; calls?: ToolCall[]; writing?: boolean
+function Line({ t, m, editTarget = m, steps, calls, writing = false, thoughts = null, sawTitle, children, ...kit }: {
+  t: T; m: Message; editTarget?: Message; steps?: Message[]; calls?: ToolCall[]; writing?: boolean
   thoughts?: { title: string; text: string } | null
   sawTitle: string
   children?: ReactNode
 } & Omit<React.ComponentProps<typeof Said>, 'versions' | 'actions' | 'menu' | 'children'>) {
-  const editing = t.editing === m.id
+  const editing = t.editing === editTarget.id
   const a = useMessageActions({
     conversationId: t.cid, message: m, steps, calls, running: t.running, last: m.id === t.lastId, writing, turn: t.turn,
-    onEdit: () => t.setEditing(m.id), sawTitle, closed: t.closed, thoughts,
+    onEdit: () => t.setEditing(editTarget.id), sawTitle, closed: t.closed, thoughts,
   })
   return (
     <>

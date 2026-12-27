@@ -232,7 +232,7 @@ class _Notes:
     name = "notes"
     description = "Notes."
 
-    @tool(read_only=False, needs_answer=True)
+    @tool(read_only=False)
     async def write(self, ctx, path: str) -> ToolResult:
         """Write a note."""
         return ToolResult(f"wrote {path}")
@@ -486,3 +486,95 @@ async def test_a_message_no_turn_took_reads_not_sent(store):
     await store.write(drop)
     assert (await view.snapshot(store, cid))["unanswered"] == {
         "message_id": mid, "turn_id": None, "state": None, "reason": "Not sent.", "continues": False}
+
+
+async def test_final_words_ignores_whitespace_and_stops_at_an_open_tool_end(store):
+    from celine.backends.base import BackendError, ReasoningDelta
+    from celine.plans import store as plans
+    from celine.plans.skill import Plan
+
+    cid = await conversations.create(store)
+    _, tid, _ = await user_says(store, cid, "hello")
+    turn = await turns.claim(store, "w")
+    await run_turn(turn, store, load(),
+                   FakeBackend([TextDelta("   \n\t "), Done(reason="stop")]),
+                   EventBus(), Token(tid))
+    assert await store.read(lambda c: tree.final_words(c, tid)) == ""
+
+    # Step 0 spoke + called a tool, Step 1 streamed reasoning then hit BackendError
+    cfg = load()
+    reg = Registry(cfg)
+    reg.add(_Notes())
+    reg.add(Plan(cfg))
+
+    class FailedStepTwo(FakeBackend):
+        async def stream(self, messages, tools, body=None):
+            self.calls.append(messages)
+            if len(self.calls) == 1:
+                yield TextDelta("Lead-in.")
+                yield ToolCallDelta(index=0, name="notes__write",
+                                    arguments=json.dumps({"path": "a.md"}))
+                yield Done(reason="tool_calls")
+            else:
+                yield ReasoningDelta("thinking...")
+                raise BackendError("stream cut")
+
+    cid2 = await conversations.create(store)
+    _, tid2, _ = await user_says(store, cid2, "go")
+    t2 = await turns.claim(store, "w")
+    await run_turn(t2, store, cfg, FailedStepTwo(), EventBus(), Token(tid2), reg)
+    assert await store.read(lambda c: tree.final_words(c, tid2)) == ""
+
+    # Step 0 emitted steer text, Step 1 ended on plan__step at an ask checkpoint
+    class SteerThenAsk(FakeBackend):
+        async def stream(self, messages, tools, body=None):
+            self.calls.append(messages)
+            if len(self.calls) == 1:
+                yield TextDelta("Working on it.")
+                yield Done(reason="steer")
+            else:
+                yield TextDelta("Shall I proceed?")
+                yield ToolCallDelta(index=0, name="plan__step",
+                                    arguments=json.dumps({"step": 1, "state": "done"}))
+                yield Done(reason="tool_calls")
+
+    cid3 = await conversations.create(store)
+    await plans.save(store, cid3, "", plans.clean([{"title": "Ask", "checkpoint": "ask"}, "Go"]))
+    _, tid3, _ = await user_says(store, cid3, "go")
+    t3 = await turns.claim(store, "w")
+    await run_turn(t3, store, cfg, SteerThenAsk(), EventBus(), Token(tid3), reg)
+    assert await store.read(lambda c: tree.final_words(c, tid3)) == ""
+
+    # Reopened partial reply (continue_turn after abort) that ends on plan__step at an ask checkpoint
+    tok4 = None
+
+    class CutThenAsk(FakeBackend):
+        supports_prefill = True
+
+        async def stream(self, messages, tools, body=None):
+            self.calls.append(messages)
+            if len(self.calls) == 1:
+                yield TextDelta("Here is")
+                tok4.cancel()
+                yield TextDelta("ignored")
+            else:
+                yield TextDelta(" the table. Shall I proceed?")
+                yield ToolCallDelta(index=0, name="plan__step",
+                                    arguments=json.dumps({"step": 1, "state": "done"}))
+                yield Done(reason="tool_calls")
+
+    cid4 = await conversations.create(store)
+    await plans.save(store, cid4, "", plans.clean([{"title": "Ask", "checkpoint": "ask"}, "Go"]))
+    _, tid4, _ = await user_says(store, cid4, "go")
+    t4 = await turns.claim(store, "w")
+    tok4 = Token(tid4)
+    b4 = CutThenAsk()
+    await run_turn(t4, store, cfg, b4, EventBus(), tok4, reg)
+    assert await store.read(lambda c: c.execute(
+        "SELECT iterations FROM turns WHERE id=?", (tid4,)).fetchone()[0]) == 1
+    await turns.continue_turn(store, cid4, tid4, reg)
+    t4_cont = await turns.claim(store, "w")
+    await run_turn(t4_cont, store, cfg, b4, EventBus(), Token(tid4), reg)
+    assert await store.read(lambda c: c.execute(
+        "SELECT iterations FROM turns WHERE id=?", (tid4,)).fetchone()[0]) == 1
+    assert await store.read(lambda c: tree.final_words(c, tid4)) == ""

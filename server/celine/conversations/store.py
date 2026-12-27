@@ -498,8 +498,8 @@ async def ensure_writable(store, cid: str) -> None:
 
 def last_line(c: sqlite3.Connection, leaf_id: str | None) -> str:
     """The first line of the newest message's text on the active path (its own or the
-    user's; tool results are passed over), at most 120 characters; "" when that message
-    has no text."""
+    user's; tool results and empty steps are passed over), at most 120 characters; ""
+    when that message has no text."""
     mid, seen = leaf_id, set()
     while mid and mid not in seen:
         seen.add(mid)
@@ -509,7 +509,8 @@ def last_line(c: sqlite3.Connection, leaf_id: str | None) -> str:
             break
         if m["role"] in ("user", "assistant"):
             text = (m["content"] or "").strip()
-            return text.splitlines()[0].strip()[:120] if text else ""
+            if text or m["role"] == "user":
+                return text.splitlines()[0].strip()[:120] if text else ""
         mid = m["parent_id"]
     return ""
 
