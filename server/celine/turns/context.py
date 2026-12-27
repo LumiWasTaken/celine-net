@@ -27,12 +27,14 @@ Modes (who asks):
 - "manual"     /compact: summarises all but the latest exchange, now.
 - "dry"        /usage: computes, writes nothing, calls no model.
 
-The tail of a turn (turns/prompt.py tail_parts: the date, the time now, where else it
-works, its plan, what cannot be used, its notebook's index, the notes it always carries)
+The turn's app state (turns/prompt.py tail_parts: the date, the time now, where else it
+works, its plan, what is down, its notebook's index, the notes it always carries)
 is written once on the user message the turn answers (`message_context.tail`, as its
-parts) and sent after it in every later request. The date, the index and each note go
-where they differ from the tail before in view (tail_wire), every other part always: a
-stored tail never changes, so every request starts with the bytes of the one before.
+parts) and sent before the user's text inside `<system-reminder>...</system-reminder>`
+in every later request, together with any `message_context.text` block. The date, the
+index and each note go where they differ from the reminder before in view (tail_wire),
+every other part always: a stored tail never changes, so every request starts with the
+bytes of the one before.
 
 Every message of a request says where it came from (`origin`, the app's key, no backend
 sends it): a list of {conversation, turn, message, call, note}, more than one when
@@ -248,11 +250,23 @@ def _thought(it: "_Item") -> dict:
             **({"thinking": it.thinking} if it.thinking else {})}
 
 
+REMINDER_OPEN = "<system-reminder>"
+REMINDER_CLOSE = "</system-reminder>"
+
+
+def wrap_reminder(*blocks: str | None) -> str:
+    """App-injected context and turn state, fenced so models never confuse it with user
+    speech; empty when nothing was added."""
+    body = "\n\n".join(b for b in blocks if b)
+    return f"{REMINDER_OPEN}\n{body}\n{REMINDER_CLOSE}" if body else ""
+
+
 class _Item:
-    """One message as it goes on the wire: user text, or an assistant reply with its
-    calls and their results. Tool rows of the tree are carried by their call."""
-    __slots__ = ("idx", "id", "role", "content", "body", "summary_body", "tail",
-                 "reasoning", "thinking", "attachments", "calls", "turn", "cid",
+    """One message as it goes on the wire: user text (preceded by `<system-reminder>`
+    when the app adds context or turn state), or an assistant reply with its calls and
+    their results. Tool rows of the tree are carried by their call."""
+    __slots__ = ("idx", "id", "role", "content", "body", "summary_body", "context_block",
+                 "tail", "reasoning", "thinking", "attachments", "calls", "turn", "cid",
                  "_wire", "_cost")
 
     def __init__(self, idx: int, m: dict, calls: list[dict] | None, tz, user: str = "",
@@ -275,11 +289,11 @@ class _Item:
         # Dynamic app context stays on the wire, but is not user-authored evidence for a
         # compaction summary ([your memory], [your mind], and any skill's block).
         self.summary_body = self.content
-        if self.role == "user" and not bare and m.get("context"):
-            self.content += "\n\n" + m["context"]
-        # its turn's tail, stored once as parts: a plan adds what of it goes in its
-        # view (_Plan._tails); `body` is the message without it
         self.body = self.content
+        self.context_block = (m.get("context") or "") \
+            if self.role == "user" and not bare else ""
+        if rem := wrap_reminder(self.context_block):
+            self.content = f"{rem}\n\n{self.body}"
         self.tail: list[list] = json.loads(m["tail"]) \
             if self.role == "user" and not bare and m.get("tail") else []
         self.reasoning = (m.get("reasoning") or None) if self.role == "assistant" else None
@@ -377,16 +391,18 @@ class _Plan:
         self._tails()
 
     def _tails(self) -> None:
-        """Each message's tail as it goes in this view (tail_wire): the first tail in
-        view carries every part, a later one what changed. After a summary moves the
-        view's start, the tail that is first now carries all of it again."""
+        """Each message's app reminder as it goes in this view (tail_wire): the first
+        tail in view carries every part, a later one what changed, fenced inside
+        `<system-reminder>` before the user's own text (`it.body`). After a summary
+        moves the view's start, the tail that is first now carries all of it again."""
         seen: dict = {}
         off = self.view.get("notes_off") or ()
         for it in self.items:
-            if not it.tail:
+            if it.role != "user":
                 continue
-            tail = tail_wire(self.cfg, it.tail, seen, off)
-            content = it.body + ("\n\n" + tail if tail else "")
+            tail = tail_wire(self.cfg, it.tail, seen, off) if it.tail else ""
+            rem = wrap_reminder(it.context_block, tail)
+            content = f"{rem}\n\n{it.body}" if rem else it.body
             if content != it.content:
                 it.content, it._wire, it._cost = content, {}, {}
 

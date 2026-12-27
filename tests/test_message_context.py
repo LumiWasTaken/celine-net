@@ -37,7 +37,8 @@ async def test_block_is_stored_once_and_sent_the_same(store):
     await message_context.ensure(store, cfg, reg, cid, tid, message_context.unsent(chain))
     built = await context.build(store, cfg, FakeBackend(), cid, system="S", tools=[])
     user = [m["content"] for m in built.messages if m["role"] == "user"]
-    assert user[0].endswith("hello\n\nthe ford at dusk")
+    assert user[0].startswith("<system-reminder>\nthe ford at dusk\n</system-reminder>\n\n")
+    assert user[0].endswith("\nhello")
 
     skill.text = "changed"
     chain = await store.read(lambda c: tree.path(c, cid))
@@ -52,7 +53,8 @@ async def test_block_is_stored_once_and_sent_the_same(store):
         "SELECT 'm2', conversation_id, id, 'user', 'later', created_at FROM messages "
         "WHERE id=?", (mid,)))
     await message_context.ensure(store, cfg, reg, cid, tid, taken)
-    assert context.user_wire(cfg, taken, "c1")[0]["content"].endswith("later\n\nchanged")
+    wired = context.user_wire(cfg, taken, "c1")[0]["content"]
+    assert wired == "<system-reminder>\nchanged\n</system-reminder>\n\nlater"
 
 
 async def test_a_message_nothing_is_added_to_stays_bare(store):
@@ -83,4 +85,5 @@ async def test_a_tail_written_first_never_stands_for_the_block(store):
     await message_context.ensure(store, cfg, reg, cid, tid, message_context.unsent(chain))
     built = await context.build(store, cfg, FakeBackend(), cid, system="S", tools=[])
     user = [m["content"] for m in built.messages if m["role"] == "user"]
-    assert user[0].endswith("hello\n\nthe ford at dusk\n\nnow") and skill.asked == 1
+    assert user[0].startswith("<system-reminder>\nthe ford at dusk\n\nnow\n</system-reminder>\n\n")
+    assert user[0].endswith("\nhello") and skill.asked == 1

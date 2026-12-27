@@ -98,11 +98,13 @@ async def test_the_agents_request_tells_it_now_and_the_zone_of_every_time(store,
     backend = FakeBackend()
     await run_turn(turn, store, cfg, backend, EventBus(), Token(turn["id"]), None, None)
     last = [m for m in backend.calls[0] if m["role"] == "user"][-1]["content"]
-    message, today, now = last.split("\n\n")[:3]
-    assert today.startswith("Today is ") and now.startswith("Now it is [Fri 23 Oct 12:38]. ")
-    assert "is Europe/Berlin time" in now
-    assert message.endswith("\nwhen is 15:00?"), "the message first"
+    assert last.startswith("<system-reminder>\nToday is ")
+    reminder, message = last.split("\n</system-reminder>\n\n", 1)
+    today, now = reminder.removeprefix("<system-reminder>\n").split("\n\n")[:2]
+    assert today.startswith("Today is ") and now == "Now it is [Fri 23 Oct 12:38] (Europe/Berlin)."
+    assert message.endswith("\nwhen is 15:00?"), "the user's message comes last"
     system = backend.calls[0][0]["content"]
+    assert "Europe/Berlin time" in system, "the zone rule lives once in the legend"
     assert "Now it is" not in system, "now stays out of the cached prefix"
 
 

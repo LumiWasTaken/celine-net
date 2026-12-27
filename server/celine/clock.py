@@ -50,10 +50,8 @@ def today(cfg) -> str:
 
 
 def now_line(cfg) -> str:
-    """The time now for the tail of its request, rendered as the time line over every
-    message (ids.when), and the one sentence that says which zone every time it reads
-    is in. In the tail, not the system prompt: it changes every turn, the prefix must
-    not."""
+    """The time now for the `<system-reminder>` of its request, rendered as the time
+    line over every message (ids.when). Outside the system prompt so the cached prefix
+    never changes from turn to turn."""
     tz = zone(cfg)
-    return (f"Now it is [{when(now(), tz)}]. Every time you read here, over a message, "
-            f"in a tool result, in the Intercom or on a note, is {tz} time, like this one.")
+    return f"Now it is [{when(now(), tz)}] ({tz})."

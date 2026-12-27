@@ -56,7 +56,7 @@ async def test_a_regenerate_writes_a_fresh_tail(store, monkeypatch):
     turn = await turns.claim(store, "w")
     await run_turn(turn, store, cfg, backend, EventBus(), Token(turn["id"]), None)
     again = backend.calls[-1][-1]["content"]
-    assert "Now it is [Fri 23 Oct 11:52]" in again and "10:38]. Every" not in again
+    assert "Now it is [Fri 23 Oct 11:52]" in again and "10:38]" not in again
 
 
 class Tools(FakeBackend):

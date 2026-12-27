@@ -45,7 +45,8 @@ def test_compaction_input_does_not_call_dynamic_app_context_user_text():
                              "turn_id": "t", "created_at": "", "intercom": None,
                              "context": "[your memory]\na recalled note"}, [], None,
                          user="Joe")
-    assert "[your memory]" in item.body, "the live request still carries its context"
+    assert "[your memory]" in item.content and item.content.startswith("<system-reminder>\n"), \
+        "the live request carries its context fenced ahead of the user's text"
     summary_input = item.as_dict()
     assert summary_input["content"] == "my question"
     assert compact.transcript([summary_input], "Joe", "Celine") == ["Joe: my question"]

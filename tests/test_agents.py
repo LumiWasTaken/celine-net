@@ -69,8 +69,8 @@ class Script(FakeBackend):
         who = re.search(r"You are ([^,\n]+), a sub-agent \w+ started", system)
         last = max(i for i, m in enumerate(messages) if m.get("role") == "user")
         content = messages[last]["content"]
-        text = content[0]["text"] if isinstance(content, list) else content   # before the tail
-        task = text.split("\n", 1)[1]        # after the time line
+        text = content[0]["text"] if isinstance(content, list) else content
+        task = text.split("</system-reminder>\n\n", 1)[-1].split("\n", 1)[1]
         done = [m for m in messages[last + 1:] if m.get("role") == "tool"]
         steps = [m for m in messages[last + 1:] if m.get("role") == "assistant"]
         if who:
@@ -155,8 +155,8 @@ async def test_start_returns_at_once_and_the_report_comes_later(store, cfg):
     assert top.startswith("[car scout, done") and top.endswith("; changed agents/cars/found.md]"), \
         "its head: name, state, work, the notes it changed"
     assert answer.startswith("car scout done: "), "one blank line after its head"
-    assert "[Instructions from Celine (#2)]\nfind the red cars\n\nToday is" in answer, \
-        "its brief, under its header, then the tail of its turn (the test model echoes it)"
+    assert "[Instructions from Celine (#2)]\nfind the red cars" in answer, \
+        "its brief, under its header, with <system-reminder> cleanly separated ahead of it"
     assert (cfg.agent.notebook / "agents/cars/found.md").read_text().endswith("\nred, red, red")
 
 

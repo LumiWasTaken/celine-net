@@ -11,7 +11,7 @@ import anyio
 from .. import clock, devices, guard, prompts
 from ..plans import flow as plan_flow
 from ..skills import CORE, SCHEMA_FIRST, ToolContext
-from ..skills.gating import down_sentence, is_enabled, off, overrides_for
+from ..skills.gating import down_sentence, is_enabled, overrides_for
 from . import legend, loads
 
 def supports_prefill(backend) -> bool:
@@ -64,15 +64,16 @@ def wire_tools(specs, registry, overrides, cfg) -> list[dict]:
 
 
 def unusable(specs, registry, overrides, cfg) -> list[str]:
-    """One line per skill offered here that sends no tool now: down with its reason, or
-    off. In the tail (tail_text)."""
+    """One line per skill offered here that is down right now, with its reason. Tools
+    switched off are omitted from `wire_tools` and refused on call (`turns/tools.py`),
+    so the reminder carries no 'is off here' noise."""
     out = []
     for skill in dict.fromkeys(s.skill for s in specs.values()):
         mine = [s for s in specs.values() if s.skill == skill]
+        if not any(is_enabled(s, overrides, cfg) for s in mine):
+            continue
         if why := registry.down(skill):
             out.append(cfg.substitute(down_sentence(skill, why)))
-        elif not any(is_enabled(s, overrides, cfg) for s in mine):
-            out.append(off(skill))
     return out
 
 
