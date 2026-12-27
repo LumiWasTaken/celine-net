@@ -510,3 +510,8 @@ def test_upload_is_confined_to_downloads_and_uploads(box, tmp_path, monkeypatch)
         with pytest.raises(browserd.Problem) as e:
             browserd.act(box.tab, {"do": "upload", "target": "e5", "text": bad}, {})
         assert e.value.code == "bad_path", bad
+
+
+def test_problem_facts_may_include_status():
+    p = browserd.Problem(409, "id_gone", **{"status": 200, "url": "https://x/"})
+    assert p.status == 409 and p.code == "id_gone" and p.facts["status"] == 200

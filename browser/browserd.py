@@ -215,7 +215,7 @@ stopping = False                    # quits with its last page; a restart is und
 class Problem(Exception):
     """A refusal: {"error": code, **facts} with this HTTP status."""
 
-    def __init__(self, status: int, code: str, **facts):
+    def __init__(self, status: int, code: str, /, **facts):
         super().__init__(code)
         self.status, self.code, self.facts = status, code, facts
 
