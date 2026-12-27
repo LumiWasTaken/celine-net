@@ -445,13 +445,28 @@ WIRE_EDGE = 1568     # the longest edge of a picture sent to a model; encoders s
 
 def for_model(cfg, sha: str, media_type: str) -> tuple[Path, str]:
     """(the file, its media type) a model gets for a picture: at most WIRE_EDGE px on its
-    long edge. Blocking: a thread's work."""
-    pixels = _pixels(blob_path(cfg, sha))
-    if pixels is None or max(pixels) <= WIRE_EDGE:
-        return blob_path(cfg, sha), media_type
-    w, h = pixels
-    path = resized(cfg, sha, w * WIRE_EDGE // max(w, h))
-    return path, "image/webp" if path.suffix == ".webp" else media_type
+    long edge, and JPEG instead of WebP (llama.cpp's mtmd/stb_image does not decode WebP).
+    Blocking: a thread's work."""
+    src = blob_path(cfg, sha)
+    pixels = _pixels(src)
+    need_resize = pixels is not None and max(pixels) > WIRE_EDGE
+    if not need_resize and media_type != "image/webp":
+        return src, media_type
+    out = src.with_name(f"{sha}.m{WIRE_EDGE}.jpg")
+    if out.is_file():
+        return out, "image/jpeg"
+    part = out.with_suffix(".jpg.tmp")
+    try:
+        with Image.open(src) as im:
+            im = ImageOps.exif_transpose(im)
+            if max(im.width, im.height) > WIRE_EDGE:
+                im.thumbnail((WIRE_EDGE, WIRE_EDGE))
+            im.convert("RGB").save(part, "JPEG", quality=85)
+    except Exception:
+        part.unlink(missing_ok=True)
+        return src, media_type
+    part.replace(out)
+    return out, "image/jpeg"
 
 
 def size(b: int) -> str:
@@ -483,7 +498,8 @@ async def gc(cfg, store, at: datetime | None = None) -> int:
             c.execute("DELETE FROM blobs WHERE sha256=?", (sha,))
             path = blob_path(cfg, sha)
             path.unlink(missing_ok=True)
-            for copy in path.parent.glob(f"{sha}.w*.webp"):     # resized()
+            for copy in (*path.parent.glob(f"{sha}.w*.webp"),
+                         *path.parent.glob(f"{sha}.m*.jpg")):     # resized(), for_model()
                 copy.unlink(missing_ok=True)
         return shas
 

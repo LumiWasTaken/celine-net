@@ -74,18 +74,22 @@ def media_type(image: bytes) -> str:
 
 
 def _fit(image: bytes) -> tuple[bytes, str]:
-    """Resize oversized images to attachments.WIRE_EDGE before base64 encoding."""
+    """Resize oversized images to attachments.WIRE_EDGE and convert WebP to JPEG
+    (llama.cpp's mtmd/stb_image cannot decode WebP) before base64 encoding."""
     try:
         with Image.open(io.BytesIO(image)) as im:
             mime = Image.MIME.get(im.format or "", "image/png")
-            if getattr(im, "is_animated", False) or max(im.width, im.height) <= attachments.WIRE_EDGE:
+            oversized = max(im.width, im.height) > attachments.WIRE_EDGE
+            if not oversized and mime != "image/webp":
+                return image, mime
+            if getattr(im, "is_animated", False) and mime != "image/webp":
                 return image, mime
             im = ImageOps.exif_transpose(im)
-            im.thumbnail((attachments.WIRE_EDGE, attachments.WIRE_EDGE))
-            alpha = "A" in im.getbands() or "transparency" in im.info
+            if oversized:
+                im.thumbnail((attachments.WIRE_EDGE, attachments.WIRE_EDGE))
             buf = io.BytesIO()
-            im.convert("RGBA" if alpha else "RGB").save(buf, "WEBP", quality=80)
-            return buf.getvalue(), "image/webp"
+            im.convert("RGB").save(buf, "JPEG", quality=85)
+            return buf.getvalue(), "image/jpeg"
     except Exception:
         return image, "image/png"
 

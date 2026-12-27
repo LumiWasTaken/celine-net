@@ -242,6 +242,9 @@ BODY = {"temperature": 0.2, "max_tokens": 500, "response_format": {"type": "json
 
 
 def messages_for(data: bytes, mime: str) -> list[dict[str, Any]]:
+    if mime == "image/webp":
+        from ..vision import _fit
+        data, mime = _fit(data)
     url = f"data:{mime};base64,{base64.b64encode(data).decode()}"
     return [{"role": "user", "content": [{"type": "text", "text": prompts.text(__file__, "image.md").rstrip()},
                                          {"type": "image_url", "image_url": {"url": url}}]}]

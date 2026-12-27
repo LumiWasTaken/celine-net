@@ -179,14 +179,14 @@ async def test_a_model_gets_a_picture_at_most_wire_edge_and_its_real_type(cfg, s
     tall = await upload(cfg, store, picture(1500, 3000), "tall.png", "image/png")
     path, media = attachments.for_model(cfg, tall["sha256"], "image/png")
     with Image.open(path) as im:
-        assert (media, im.size) == ("image/webp", (784, 1568))
+        assert (media, im.size) == ("image/jpeg", (784, 1568))
     dot = await upload(cfg, store, PNG, "dot.png", "image/png")
     assert attachments.for_model(cfg, dot["sha256"], "image/png") == \
         (attachments.blob_path(cfg, dot["sha256"]), "image/png")
     part = {"type": attachments.IMAGE, "attachment": {**tall, "size": (1500, 3000)}}
     sent = await attachments.Images(cfg, store, None, "x")._image(part)
     head, b64 = sent["image_url"]["url"].split(",", 1)
-    assert head == "data:image/webp;base64"
+    assert head == "data:image/jpeg;base64"
     with Image.open(io.BytesIO(base64.b64decode(b64))) as im:
         assert im.size == (784, 1568)
     jpeg = picture(8, 8, "JPEG")
