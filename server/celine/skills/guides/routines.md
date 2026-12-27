@@ -15,12 +15,13 @@ routines: each run:<id> with its routine, time, state, error or reason and its r
 last line. routines__read(name) gives one whole: every setting, the prompt, the
 reviewer prompt and its newest runs, each the same way. A run's whole talk:
 past_conversations__read(conversation="run:<id>"); a trigger's:
-past_conversations__read(conversation="<trigger name>"). routines__write makes or changes one
-with the checks of the Routines page: a change changes only what you give (a prompt you
-give replaces the old one whole, so read it first), a new one needs label, prompt and
-time or cron. When it is not saved, nothing changed: the error names the field and what
-it takes. routines__run(name) starts a run now. What you change and start shows as yours
-in Events and in the routine's history.
+past_conversations__read(conversation="<trigger name>"). routines__write checks a new
+routine or a change with the rules of the Routines page, then waits for {{username}} to
+approve it before saving: a change changes only what you give (a prompt you give replaces
+the old one whole, so read it first), a new one needs label, prompt and time or cron.
+When it is not saved, nothing changed: the error names the field and what it takes, or
+says {{username}} denied it. routines__run(name) starts a run now. What you change and
+start shows as yours in Events and in the routine's history.
 
 A run has an address on the intercom: run:<id> (routines__read lists them), or
 routine:<name> for its newest run. Write there to reach a run while it works.

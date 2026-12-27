@@ -139,10 +139,25 @@ async def test_the_agents_other_conversations_working_now_are_named(store):
     assert "the mission Prices" in await store.read(lambda c: here.busy(c, chat))
 
 
+class _RoutineApprovals:
+    def __init__(self, answer=None, on_ask=None):
+        self.answer = answer
+        self.on_ask = on_ask
+        self.asked: list[tuple] = []
+
+    async def ask(self, kind, conversation, action, *, facts=(), detail=None, why="",
+                  call=None):
+        self.asked.append((kind, conversation, action, list(facts), detail, call))
+        if self.on_ask is not None:
+            await self.on_ask()
+        return self.answer
+
+
 async def test_the_agents_routine_writes_and_runs_are_its_own(tmp_path, monkeypatch, store):
     from celine.intercom.addresses import resolve
+    from celine.schedules.edit import save
     from celine.schedules.runs import Scheduler
-    from celine.schedules.skill import Routines
+    from celine.schedules.skill import NOBODY, Routines
     from settings_fixtures import make_app, scratch
     scratch(tmp_path, monkeypatch)
     app = make_app(boot.load(), store)
@@ -153,16 +168,61 @@ async def test_the_agents_routine_writes_and_runs_are_its_own(tmp_path, monkeypa
     cid = await conversations.create(store)
     ctx = ToolContext(cid, "t", "k", store, services.cfg, None)
 
+    nobody = await skill.write(ctx, name="morning", label="Morning", prompt="Plan {{date}}.",
+                               time="07:30")
+    assert nobody.is_error and nobody.content == NOBODY
+    bad_first = await skill.write(ctx, name="morning", label="Morning", prompt="x",
+                                  time="25:00")
+    assert bad_first.is_error and bad_first.content == (
+        "Not saved (time): The time is HH:MM, such as 02:00."), \
+        "validation runs before checking approvals"
+
+    approvals = _RoutineApprovals()
+    services.approvals = approvals
     out = await skill.write(ctx, name="morning", label="Morning", prompt="Plan {{date}}.",
                             time="07:30")
     assert not out.is_error and out.content == "Saved Morning (morning), every day at " \
                                                "07:30, on."
+    assert approvals.asked == [(
+        "routine", cid, "create the routine Morning",
+        [("Name", "Morning (morning)"), ("Schedule", "Daily at 07:30"),
+         ("Role", "Chat"), ("On", "On")],
+        ("Prompt", "Plan {{date}}."), "k",
+    )]
+
+    unchanged = await skill.write(ctx, name="morning", time="07:30")
+    assert unchanged.is_error and unchanged.content == (
+        "Nothing changes: these are the values already.")
+    assert len(approvals.asked) == 1, "unchanged edits never ask"
+
     bad = await skill.write(ctx, name="morning", label="Morning", prompt="x", time="25:00")
     assert bad.is_error and bad.content == "Not saved (time): The time is HH:MM, such as 02:00."
+    assert len(approvals.asked) == 1, "invalid edits never ask"
+
+    approvals.answer = "User denied it; nothing was done."
+    denied = await skill.write(ctx, name="morning", prompt="Different.")
+    assert denied.is_error and denied.content == approvals.answer
+    assert services.cfg.schedules["morning"].prompt == "Plan {{date}}."
+
+    async def concurrent_user_edit():
+        await save(services, "morning", {
+            "label": "Morning", "time": "08:00", "prompt": "User edited."
+        }, "user")
+
+    approvals.answer = None
+    approvals.on_ask = concurrent_user_edit
+    stale = await skill.write(ctx, name="morning", prompt="Agent overwrite.")
+    approvals.on_ask = None
+    assert stale.is_error and stale.content == (
+        "Routine Morning changed since you proposed it; nothing was done. Read it again.")
+    assert services.cfg.schedules["morning"].prompt == "User edited."
+
     by = await store.read(lambda c: c.execute(
-        "SELECT by FROM text_versions WHERE of='routine:morning:prompt'").fetchone()[0])
-    assert by == "agent", "its change is its own in the routine's history"
-    assert "- morning: Morning, every day at 07:30, on, no runs yet" in \
+        "SELECT by FROM text_versions WHERE of='routine:morning:prompt' ORDER BY id"
+    ).fetchall())
+    assert [r[0] for r in by] == ["agent", "user"], \
+        "its change is its own in the routine's history, and the stale one wrote nothing"
+    assert "- morning: Morning, every day at 08:00, on, no runs yet" in \
         (await skill.list(ctx)).content
 
     out = await skill.run(ctx, name="morning")
@@ -190,6 +250,8 @@ async def test_the_agents_routine_change_keeps_what_it_left_out_and_names_a_bad_
     app = make_app(boot.load(), store)
     services = app.state.services
     services.schedules = Scheduler(services)
+    approvals = _RoutineApprovals()
+    services.approvals = approvals
     skill = Routines(services.cfg)
     skill.app = services
     ctx = ToolContext(await conversations.create(store), "t", "k", store, services.cfg, None)
@@ -198,7 +260,7 @@ async def test_the_agents_routine_change_keeps_what_it_left_out_and_names_a_bad_
     assert new.is_error and new.content == (
         "Not saved: there is no routine 'evening' yet (routines__list), and a new one "
         "needs label, time or cron."), "an unknown name names what a new one needs"
-    assert "evening" not in services.cfg.schedules
+    assert approvals.asked == [] and "evening" not in services.cfg.schedules
     out = await skill.write(ctx, name="evening", label="Evening", prompt="Think.",
                             time="21:00", on=False, note="evening/{{date}}.md")
     assert not out.is_error, out.content
@@ -208,14 +270,25 @@ async def test_the_agents_routine_change_keeps_what_it_left_out_and_names_a_bad_
     assert (s.prompt, s.on, s.note, s.time, s.label) == (
         "Think twice.", False, "evening/{{date}}.md", "21:00", "Evening"), \
         "only the prompt changed: it stays off and keeps its note"
+    assert approvals.asked[-1][2:5] == (
+        "change the routine Evening", [("Prompt", "Changed")], ("Prompt", "Think twice.")
+    )
     await skill.write(ctx, name="evening", cron="0 22 * * 1")
     assert services.cfg.schedules["evening"].cron == "0 22 * * 1"
+    assert approvals.asked[-1][2:5] == (
+        "change the routine Evening",
+        [("Schedule", "Daily at 21:00 \u2192 Mondays at 22:00")],
+        None,
+    )
 
+    asked_count = len(approvals.asked)
     for args, field in (({"cron": "every night"}, "cron"), ({"prompt": " "}, "prompt"),
                         ({"wall_minutes": 0}, "wall_minutes"),
-                        ({"time": "07:00", "cron": "0 7 * * *"}, "time")):
+                        ({"time": "07:00", "cron": "0 7 * * *"}, "time"),
+                        ({"after": ["missing_routine"]}, "after")):
         bad = await skill.write(ctx, name="evening", **args)
         assert bad.is_error and bad.content.startswith(f"Not saved ({field}): "), bad.content
+        assert len(approvals.asked) == asked_count, f"{args}: invalid call never asks"
         assert services.cfg.schedules["evening"] == s.__class__(**{
             **s.__dict__, "prompt": "Think twice.", "cron": "0 22 * * 1"}), \
             f"{args}: nothing half-saved"

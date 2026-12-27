@@ -238,8 +238,8 @@ TOOLS: dict[str, dict[str, str]] = {
                        "summary": "Reads one Routine whole, with its newest runs and their "
                                   "results."},
     "routines__write": {"label": "Routines: write",
-                        "summary": "Creates or changes a Routine, with the same checks as "
-                                   "the Routines page."},
+                        "summary": "Proposes a new Routine or a change to one; it is saved "
+                                   "once you approve it."},
     "routines__run": {"label": "Routines: run now",
                       "summary": "Starts a run of a Routine now."},
     "artifacts__list": {"label": "Pages: list",

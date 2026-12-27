@@ -114,8 +114,8 @@ a save applies at once. They are listed here in the page's sections (`general.GR
 | `busy_retry_max_seconds` | Busy model max retry delay | 600 | the longest delay between two retries of a busy model; at least `busy_retry_seconds` |
 | `routine_max_minutes` | Routine time limit | 180 | the most minutes one routine run may work; 0 means no limit (Schedules, When a run fails) |
 | `routines_wait_for_missions` | Routines wait for missions | off | a routine run starts only while no turn of a mission is live (Schedules, When a run starts) |
-| `mission_max_hours` | Mission time limit | 0 | the most hours one mission may take from its start; 0 means no limit (`missions/watch.py`) |
-| `mission_max_sub_agents` | Sub-agents per mission | 0 | the most sub-agents one mission may start; 0 means no limit |
+| `mission_max_hours` | Mission time limit | 8 | the most hours one mission may run from its start; 0 means no limit (`missions/watch.py`) |
+| `mission_max_sub_agents` | Sub-agents per mission | 16 | the most sub-agents one mission and its sub-agents may start; 0 means no limit (`sub_agents/skill.py`) |
 | `missions_resume_after_unfreeze` | Continue missions after Unfreeze | on | a mission a freeze stopped continues by itself after Unfreeze |
 | `max_attachments` | Attachments per message | 10 | per message |
 | `max_upload_mb` | Largest upload | 512 | MB of one file added to Documents |
@@ -1019,7 +1019,10 @@ model, calling its models through the model proxy (`api/llm_proxy.py`). With `de
 notebook: its prompt, tools, access, model and device, the arguments given win. A sub-agent
 starts its own, down to `MAX_DEPTH` (3) levels below the top conversation
 (`conversations.store.depth` reads the `agent_of` chain); the deepest is not offered
-the skill. A `model` on a cloud provider (`agent_models.cloud`: the provider's Cloud switch,
+the skill. In a mission, the whole subtree under it starts at most `mission_max_sub_agents`
+(16 by default, 0 no limit; `sub_agents/skill.py _over_cap` counts `conversations.family`
+above `missions.sub_agents_base`, which advances when the user resumes an ended mission;
+reusing a done sub-agent by name is uncapped). A `model` on a cloud provider (`agent_models.cloud`: the provider's Cloud switch,
 else its address is not on this network: not a global address, so Tailscale and CGNAT
 count as local, or a single label or .local, .lan, .home.arpa, .internal) that the user
 did not pick (`agent_models.picked_by_user`: not the conversation's own, not set by the
@@ -1214,9 +1217,11 @@ label, prompt, time|cron, role, on, note, after, wall_minutes)` and `run(name)`.
 gives the routines and the triggers (`triggers.declared`, its on or off, `triggers.fired`,
 its `trigger:<name>` conversation); with `night` or `runs` it gives runs instead, every
 routine's: `run:<id>`, time, state, error or reason and the result's last line, as
-`read` gives a routine's newest. A write goes through
-`schedules/edit.save`, the same path and checks as PUT /schedules/{name}; a run it starts
-has `runs.started_by` `agent`.
+`read` gives a routine's newest. `write` validates the schedule (`schedules/edit.validate_body`),
+waits for your approval (`approvals.py`, kind `routine`: each changed field before and
+after, and the prompt under Details), re-checks that the routine did not change while
+waiting, and saves through `schedules/edit.save`, the same path and checks as
+PUT /schedules/{name}; a run it starts has `runs.started_by` `agent`.
 
 Where it works (`conversations/here.py`): its system prompt says the conversation it is
 in (chat, mission, a Routine's run, sub-agent or background task) with its intercom address;
@@ -1737,8 +1742,12 @@ route and every `/ws` socket answers it the gate's 404.
 **Missions** (`missions/watch.py`, on `dispatcher.on_end`): when a turn of an active mission
 ends done or capped and nothing will wake it, one `notice` from `system:app` with
 `data.keep_going` starts its next turn, while a step of its plan is open or it has no plan
-yet. When the turn only such a line started called no tool, or ended another way, or every
-step is done, the mission moves to `needs_you` (Waiting for you). `missions__wait(why, in | at)` books its wake.
+yet. When the turn only such a line started called no tool, `MAX_KEEP_GOING` (3)
+consecutive `keep_going` turns have already run without an external wake or a completed
+step, or the turn ended another way, or every step is done, the mission moves to
+`needs_you` (Waiting for you). Time spent in `needs_you` or `done` (`missions.paused_at`)
+is credited to `held_seconds` when the mission returns to `active`, so waiting on you
+does not count against `mission_max_hours` (8 hours by default). `missions__wait(why, in | at)` books its wake.
 Its result and its questions live in the mission (`missions/steps.md`): Done with its
 artifact and a note, Needs you with the question as its note; both are a `mission`
 notice to you (`missions/store.set_status_sync`) and a `report` to the conversation it

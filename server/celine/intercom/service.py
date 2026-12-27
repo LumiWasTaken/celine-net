@@ -61,9 +61,7 @@ async def send(store, from_addr: str, to: str, text: str, *, kind: str = "messag
             # the user writes to a stopped mission: it works again
             if restarts and \
                     (row := missions.set_status_sync(c, store, cid, "active", None, "stopped")):
-                c.execute("UPDATE missions SET held_seconds = CAST((julianday(?) - "
-                          "julianday(created_at)) * 86400 AS INTEGER) WHERE "
-                          "conversation_id=?", (now(), cid))
+                missions.reset_stretch_sync(c, cid)
                 out["resumed"].append(row)
             if restarts and c.execute("SELECT 1 FROM missions WHERE conversation_id=?",
                                       (cid,)).fetchone():

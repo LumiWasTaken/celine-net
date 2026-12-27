@@ -580,9 +580,10 @@ class Gen:
                  "date of the next meetup.", 500, None)):
             d = self.conversation(title, self.at(mins), kind="mission")
             self.x("INSERT INTO missions(conversation_id, name, terminal, status, note, "
-                   "created_at, updated_at, brief, artifact) VALUES(?,?,?,?,?,?,?,?,?)",
-                   (d, title, title.lower().replace(" ", "-")[:16], status, note, self.at(mins),
-                    self.at(mins - 60), title + ".", artifact))
+                   "paused_at, created_at, updated_at, brief, artifact) "
+                   "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                   (d, title, title.lower().replace(" ", "-")[:16], status, note,
+                    self.at(mins - 60), self.at(mins), self.at(mins - 60), title + ".", artifact))
             i = self.send("user", f"agent:{d}", title + ".", self.at(mins), kind="brief")
             r = self.land(d, i, None, self.at(mins))
             t = self.turn(d, r, self.at(mins), self.at(mins - 60), origin="intercom")

@@ -23,6 +23,9 @@
   model. Every use waits for the user; a model in a role's list (unless general
   `ask_listed_cloud` is on), the conversation's own or one the user set on a step of its
   plan never asks.
+- `routine`, a new routine or a change to one (routines__write, schedules/skill.py):
+  every write waits for the user, guard or no guard, showing the routine's fields (before
+  and after for a change) and its prompt under Details.
 
 Every request is one card (`Ask.card`): a title "{who} asks to {action}.", facts as
 (label, value) pairs from the call's own data, its whole long text apart (`detail`,
@@ -67,7 +70,7 @@ from .guard.sources import OUTSIDE   # skills whose results others wrote: one li
 log = logging.getLogger("celine.approvals")
 
 ASK_FOR = 120       # seconds a request outside a turn waits for the user
-KINDS = ("vault", "tool", "agent", "share", "settings", "model")
+KINDS = ("vault", "tool", "agent", "share", "settings", "model", "routine")
 APPROVED_KEPT = 64  # calls approved as a tool on Require approval: the tool asks no more
 
 # why each kind is asked and where that changes; {{name}}: the agent's name
@@ -86,6 +89,9 @@ HELP = {
     "model": ("This model runs on a server outside your network. A model from your role "
               "lists asks only while Ask before cloud models from your lists is on; turn "
               "Cloud off for a provider you run yourself."),
+    "routine": ("A routine runs on its own at its scheduled time, so every new routine "
+                "or change waits for you. You can edit routines yourself on the "
+                "Routines page."),
 }
 
 SHELL = "put the password of {entry} into a file in the shellbox"
@@ -242,9 +248,9 @@ class Approvals:
         approved, else one sentence for its tool result: denied, no answer (it starts
         with `{user} did not answer`), no reason given (vault), or another one waits.
         `call`: the tool call it is for; one the user approved as a tool on Require
-        approval is not asked again by its tool, but a change of settings is: its request
-        shows each field before and after."""
-        if call and kind not in ("tool", "settings") and call in self.approved:
+        approval is not asked again by its tool, but a change of settings or of a
+        routine is: its request shows each field before and after."""
+        if call and kind not in ("tool", "settings", "routine") and call in self.approved:
             del self.approved[call]
             return None
         user = self.cfg.user

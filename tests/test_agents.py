@@ -246,27 +246,78 @@ async def test_a_start_over_max_running_is_queued_and_starts_when_one_is_done(st
 
 
 async def test_a_mission_starts_no_more_sub_agents_than_advanced_allows(store, cfg):
-    """Sub-agents per mission caps the names a mission starts; one that is done still
-    takes a new brief; a chat has no such cap; 0 is none."""
-    cfg.settings.general["mission_max_sub_agents"] = 1
+    """Sub-agents per mission caps the whole subtree under a mission; one that is done
+    still takes a new brief; a sub-agent with none done of its own is not told to reuse
+    one; resuming an ended mission gives a fresh stretch; a chat has no such cap; 0 is
+    none."""
+    from celine.missions import store as missions
+    assert cfg.r("mission_max_sub_agents") == 16
+    cfg.settings.general["mission_max_sub_agents"] = 2
     mission = await conversations.create(store, "m", kind="mission")
+    await missions.create(store, mission, {"name": "m", "terminal": "m", "brief": "b"})
     chat = await conversations.create(store, "p")
     d = Dispatcher(store, cfg, EventBus(), lambda: None, Registry())
     app = Services(cfg=cfg, store=store, dispatcher=d, intercom=Intercom(store, d.notify))
     skill = SubAgents(cfg)
     skill.app = app
+
+    # Depth-1 + depth-2 sub-agents share the mission's subtree cap of 2.
     first, refusal, _, _ = await skill.begin(store, mission, "review the night", "night-rvw")
     assert refusal is None
-    second, refusal, _, _ = await skill.begin(store, mission, "review the day", "day-rvw")
-    assert second is None and refusal and "1 sub-agent" in refusal
+    nested, refusal, _, _ = await skill.begin(store, first, "dig deeper", "deep-digger")
+    assert refusal is None
+    blocked_leaf, refusal_leaf, _, _ = await skill.begin(
+        store, nested, "one more", "third-leaf")
+    assert blocked_leaf is None and refusal_leaf == (
+        "This mission has started its 2 sub-agents, the most it may."), \
+        "nested has no done child of its own, so no reuse hint"
+    blocked_top, refusal_top, _, _ = await skill.begin(
+        store, mission, "review the day", "day-rvw")
+    assert blocked_top is None and refusal_top == (
+        "This mission has started its 2 sub-agents, the most it may."), \
+        "first is still working, so no reuse hint yet"
+
+    await store.write(lambda c: c.execute("UPDATE turns SET state='done'"))
+    await report.on_end(app, nested)
     await store.write(lambda c: c.execute("UPDATE turns SET state='done'"))
     await report.on_end(app, first)
+    _, refusal_with_done, _, _ = await skill.begin(
+        store, mission, "review the day", "day-rvw")
+    assert refusal_with_done == (
+        "This mission has started its 2 sub-agents, the most it may. "
+        "Give one that is done a new brief under its name.")
     again, refusal, resumed, _ = await skill.begin(store, mission, "and the day", "night-rvw")
     assert (again, refusal, resumed) == (first, None, True), "a done one takes a new brief"
-    for name in ("chat-one", "chat-two"):
+    await store.write(lambda c: c.execute("UPDATE turns SET state='done'"))
+
+    # Agent self-toggling done -> active does NOT reset sub_agents_base, whereas a user
+    # message resuming a stopped or done mission gives a fresh stretch.
+    await store.write(lambda c: missions.set_status_sync(c, store, mission, "done", "phase 1"))
+    await store.write(lambda c: missions.set_status_sync(c, store, mission, "active", None))
+    assert (await skill.begin(store, mission, "still capped", "phase2-a"))[1] is not None
+
+    await store.write(lambda c: missions.set_status_sync(c, store, mission, "done", "phase 1"))
+    await app.intercom.send("user", f"agent:{mission}", "Now do phase 2 in a new folder.")
+    await store.write(lambda c: c.execute("UPDATE turns SET state='done'"))
+    p2_one, refusal, _, _ = await skill.begin(
+        store, mission, "phase 2 work", "phase2-worker", folder="agents/p2")
+    assert p2_one and refusal is None, "resumed done mission gets a fresh stretch"
+    p2_two, refusal, _, _ = await skill.begin(
+        store, p2_one, "phase 2 child", "phase2-child")
+    assert p2_two and refusal is None
+    assert (await skill.begin(store, mission, "over again", "phase2-over"))[1] is not None
+
+    await store.write(lambda c: c.execute("UPDATE turns SET state='done'"))
+    await store.write(lambda c: missions.set_status_sync(c, store, mission, "stopped", None))
+    await app.intercom.send("user", f"agent:{mission}", "Carry on.")
+    p3_one, refusal, _, _ = await skill.begin(
+        store, mission, "phase 3", "phase3-worker")
+    assert p3_one and refusal is None, "resumed stopped mission gets a fresh stretch too"
+
+    for name in ("chat-one", "chat-two", "chat-three"):
         assert (await skill.begin(store, chat, "look", name))[1] is None, "a chat: no cap"
     cfg.settings.general["mission_max_sub_agents"] = 0
-    assert (await skill.begin(store, mission, "look", "day-rvw"))[1] is None, "0: no cap"
+    assert (await skill.begin(store, mission, "look", "uncapped-one"))[1] is None, "0: no cap"
 
 
 async def test_stopping_a_queued_sub_agent_drops_its_brief(store, cfg):

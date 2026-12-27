@@ -131,8 +131,12 @@ def save_sync(c: sqlite3.Connection, store, cid: str, text: str, steps: list[dic
 
 def answered_sync(c: sqlite3.Connection, store, cid: str) -> None:
     """Inside a write: the user spoke in `cid` (a message, a reply on the intercom): a
-    plan waiting at a checkpoint goes on, a mission waiting for them is active again."""
-    from ..missions.store import set_status_sync
+    plan waiting at a checkpoint goes on, a mission waiting for them is active again, and
+    a done mission gets a fresh stretch if it goes on."""
+    from ..missions.store import reset_stretch_sync, set_status_sync
+    if c.execute("SELECT 1 FROM missions WHERE conversation_id=? AND status='done'",
+                 (cid,)).fetchone():
+        reset_stretch_sync(c, cid)
     set_status_sync(c, store, cid, "active", None, "needs_you")
     plan = get_sync(c, cid)
     if plan is not None and plan["waiting"]:

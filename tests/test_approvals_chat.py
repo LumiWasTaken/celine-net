@@ -360,3 +360,96 @@ async def test_an_ask_in_a_sub_agent_marks_its_root_too(store, monkeypatch):
     [aid] = a.waiting
     assert a.decide(aid, False, OWNER)
     await task
+
+
+async def test_routines_write_asks_in_chat_mission_and_routine_run(
+        tmp_path, monkeypatch, store):
+    from celine.missions import store as missions
+    from celine.schedules.runs import Scheduler
+    from celine.schedules.skill import Routines
+    from settings_fixtures import make_app, scratch
+
+    scratch(tmp_path, monkeypatch)
+    cfg = load()
+    cfg.user = "sam"
+    app = make_app(cfg, store)
+    services = app.state.services
+    a = ap.Approvals(cfg, store=store)
+    services.approvals = a
+    services.schedules = Scheduler(services)
+    skill = Routines(cfg)
+    skill.app = services
+
+    # 1. Interactive chat: tool-level approval does NOT skip the routine diff card,
+    # Approve saves the routine, and Deny leaves it untouched.
+    cid, mid = await _chat(store)
+    a.approved["k1"] = None
+    clock = anyio.CancelScope(deadline=anyio.current_time() + 600)
+    tok = waiting.TURN.set(waiting.Turn(interactive=True, clock=clock, token=Token("t1")))
+    try:
+        ctx = ToolContext(cid, "t1", "k1", store, cfg, None)
+        task = asyncio.create_task(
+            skill.write(ctx, name="digest", label="Digest", prompt="Summarise {{date}}.",
+                        time="07:00")
+        )
+        await until(lambda: a.waiting)
+        [card] = await _open(store, cid)
+        assert card["kind"] == "routine" and card["message_id"] == mid
+        assert card["title"] == f"{cfg.name} asks to create the routine Digest."
+        assert card["detail"] == {"title": "Prompt", "text": "Summarise {{date}}."}
+        assert {"label": "Schedule", "value": "Daily at 07:00"} in card["facts"]
+        [aid] = a.waiting
+        assert a.decide(aid, True, OWNER)
+        out = await task
+        assert not out.is_error and "digest" in services.cfg.schedules
+
+        deny_task = asyncio.create_task(
+            skill.write(ctx, name="digest", on=False)
+        )
+        await until(lambda: a.waiting)
+        [card] = await _open(store, cid)
+        assert card["facts"] == [{"label": "On", "value": "On \u2192 Off"}]
+        assert card["detail"] is None
+        [aid] = a.waiting
+        assert a.decide(aid, False, OWNER)
+        denied = await deny_task
+        assert denied.is_error and services.cfg.schedules["digest"].on is True
+    finally:
+        waiting.TURN.reset(tok)
+
+    # 2. Inside a mission's sub-agent: roots() holds the mission's ceiling while waiting.
+    mcid = await conversations.create(store, "Night", kind="mission")
+    await missions.create(store, mcid, {"name": "Night", "terminal": "night", "brief": "b"})
+    sub = await conversations.create(store, agent_of=mcid, kind="agent")
+    tok = waiting.TURN.set(waiting.Turn(interactive=False, clock=clock, token=Token("t2")))
+    try:
+        m_task = asyncio.create_task(
+            skill.write(ToolContext(sub, "t2", "k2", store, cfg, None),
+                        name="digest", time="08:30")
+        )
+        await until(lambda: a.waiting)
+        assert a.roots() == {mcid}
+        [aid] = a.waiting
+        assert a.decide(aid, False, OWNER)
+        await m_task
+    finally:
+        waiting.TURN.reset(tok)
+
+    # 3. Inside a background routine run: lapsed() names the routine write request.
+    run_top = await conversations.for_trigger(store, "run:r9", "Growth")
+    tok = waiting.TURN.set(waiting.Turn(interactive=False, clock=clock, token=Token("t3")))
+    try:
+        r_task = asyncio.create_task(
+            skill.write(ToolContext(run_top, "t3", "k3", store, cfg, None),
+                        name="digest", time="09:00")
+        )
+        await until(lambda: a.waiting)
+        assert a.lapsed(run_top) == (
+            f"The time limit ran out before your answer. "
+            f"{cfg.name} asks to change the routine Digest."
+        )
+        [aid] = a.waiting
+        assert a.decide(aid, False, OWNER)
+        await r_task
+    finally:
+        waiting.TURN.reset(tok)

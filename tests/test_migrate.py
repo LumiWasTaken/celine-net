@@ -25,7 +25,7 @@ EXPECTED_TABLES = {
 LOG_TABLES = {"events", "global_events", "raw_responses", "requests", "terminal_commands"}
 NOTEBOOK_TABLES = {"notebook_index", "notebook_fts", "notebook_meta",
                    "notebook_semantic_state", "notebook_sections", "notebook_vecs"}
-LATEST = 41
+LATEST = 42
 
 
 def _version(db) -> int:
@@ -1183,3 +1183,76 @@ def test_0041_mind_feature_migrates_persona_onboarded_features_and_daydream(
     before = fresh_daydream.stat().st_mtime_ns
     step.up(None, fresh_var / "celine.db")
     assert fresh_daydream.stat().st_mtime_ns == before
+
+
+def test_0042_autonomy_and_routine_approvals_credits_open_missions_and_strips_tool(
+        tmp_path, monkeypatch):
+    import datetime as dt
+    import importlib.util
+    import tomllib
+
+    d = _prior_migrations(tmp_path, monkeypatch, "0042")
+    db = tmp_path / "m0042" / "celine.db"
+    db.parent.mkdir(parents=True, exist_ok=True)
+    assert migrate_all(db) == 41
+
+    base_now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+    t_20h = (base_now - dt.timedelta(hours=20)).isoformat()
+    t_15h = (base_now - dt.timedelta(hours=15)).isoformat()
+    t_12h = (base_now - dt.timedelta(hours=12)).isoformat()
+    t_10h = (base_now - dt.timedelta(hours=10)).isoformat()
+    t_9h = (base_now - dt.timedelta(hours=9)).isoformat()
+
+    c = sqlite3.connect(db)
+    for cid, status, held, created, updated in (
+        ("m_active", "active", 0, t_10h, t_10h),
+        ("m_wait", "needs_you", 0, t_12h, t_9h),
+        ("m_done", "done", 120, t_20h, t_15h),
+        ("m_stop", "stopped", 0, t_20h, t_15h),
+    ):
+        c.execute("INSERT INTO conversations(id, created_at, updated_at, kind) "
+                  "VALUES(?, ?, ?, 'mission')", (cid, created, updated))
+        c.execute("INSERT INTO missions(conversation_id, name, terminal, status, "
+                  "held_seconds, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                  (cid, cid, cid, status, held, created, updated))
+    c.commit()
+    c.close()
+
+    settings = db.parent / "settings"
+    settings.mkdir(parents=True)
+    approval_toml = settings / "approval.toml"
+    approval_toml.write_text('tools = ["shell__run", "routines__write", "email__delete"]\n')
+
+    shutil.copy(MIGRATIONS_DIR / "0042_autonomy_and_routine_approvals.py", d)
+    assert migrate_all(db) == 42
+
+    c = sqlite3.connect(db)
+    rows = {r[0]: r[1:] for r in c.execute(
+        "SELECT conversation_id, held_seconds, paused_at, sub_agents_base FROM missions"
+    )}
+    c.close()
+
+    assert rows["m_active"][0] >= 10 * 3600
+    assert rows["m_active"][1] is None and rows["m_active"][2] == 0
+    assert rows["m_wait"] == (3 * 3600, t_9h, 0)
+    assert rows["m_done"] == (120, t_15h, 0)
+    assert rows["m_stop"] == (0, None, 0)
+    assert tomllib.loads(approval_toml.read_text()) == {
+        "tools": ["shell__run", "email__delete"]
+    }
+
+    spec = importlib.util.spec_from_file_location(
+        "m0042", MIGRATIONS_DIR / "0042_autonomy_and_routine_approvals.py")
+    step = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(step)
+    mtime_before = approval_toml.stat().st_mtime_ns
+    conn = sqlite3.connect(db, isolation_level=None)
+    step.up(conn, db)
+    conn.close()
+    assert approval_toml.stat().st_mtime_ns == mtime_before
+    c = sqlite3.connect(db)
+    rows_again = {r[0]: r[1:] for r in c.execute(
+        "SELECT conversation_id, held_seconds, paused_at, sub_agents_base FROM missions"
+    )}
+    c.close()
+    assert rows_again == rows

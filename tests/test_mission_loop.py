@@ -560,3 +560,126 @@ async def test_mark_as_done_ends_the_mission_and_nothing_of_it_waits(store):
     assert await _statuses(store, cid) == ["done"] and aborted == [cid]
     assert await waits.items(services) == []
 
+
+async def test_autonomy_defaults_and_overnight_pauses_credit_held_seconds_without_double_count(
+        store, monkeypatch):
+    from celine.core import ids
+    from celine.intercom import deliver, service as intercom_service, store as intercom_store
+    cfg = load()
+    assert cfg.r("mission_max_hours") == 8
+    assert cfg.r("mission_max_sub_agents") == 16
+
+    intercom = Intercom(store)
+    app, aborted = _stopping(store, intercom, cfg)
+    t0 = datetime.now(timezone.utc).replace(microsecond=0)
+    now_ref = [t0]
+    for mod in (ids, conversations, tree, deliver, intercom_service, intercom_store,
+                missions, plans):
+        monkeypatch.setattr(mod, "now", lambda: iso(now_ref[0]))
+
+    until = t0 + timedelta(hours=24)
+    cid = await _mission(store, intercom, until=iso(until))
+
+    # After 2 hours active, the mission enters needs_you for 10 hours overnight.
+    now_ref[0] = t0 + timedelta(hours=2)
+    await store.write(lambda c: missions.set_status_sync(
+        c, store, cid, "needs_you", "Which branch?"))
+    row = await missions.get(store, cid)
+    assert row["paused_at"] == iso(t0 + timedelta(hours=2)) and row["held_seconds"] == 0
+
+    # A 30-minute house hold while in needs_you shifts until, without double-counting
+    # held_seconds (the whole needs_you pause is credited when returning to active).
+    await watch.credit(app, 1800)
+    row = await missions.get(store, cid)
+    assert row["held_seconds"] == 0
+    assert row["until"] == iso(until + timedelta(minutes=30))
+
+    # User replies 10 hours later (12h since start, 2h active so far).
+    now_ref[0] = t0 + timedelta(hours=12)
+    await intercom.send("user", f"agent:{cid}", "Use main.")
+    row = await missions.get(store, cid)
+    assert (row["status"], row["paused_at"], row["held_seconds"]) == ("active", None, 10 * 3600)
+
+    # 5h59m more active work (7h59m total active): under the 8h ceiling.
+    assert await watch.ceilings(app, t0 + timedelta(hours=17, minutes=59)) == []
+    # 6h01m more active work (8h01m total active): stopped at the 8h ceiling.
+    assert await watch.ceilings(app, t0 + timedelta(hours=18, minutes=1)) == [cid]
+    assert aborted == [cid]
+
+    # A mission marked done and later set active again also credits its done pause.
+    now_ref[0] = t0
+    done_cid = await _mission(store, intercom)
+    now_ref[0] = t0 + timedelta(hours=1)
+    await store.write(lambda c: missions.set_status_sync(c, store, done_cid, "done", "Done."))
+    assert (await missions.get(store, done_cid))["paused_at"] == iso(t0 + timedelta(hours=1))
+    now_ref[0] = t0 + timedelta(hours=11)
+    await store.write(lambda c: missions.set_status_sync(c, store, done_cid, "active", None))
+    drow = await missions.get(store, done_cid)
+    assert (drow["paused_at"], drow["held_seconds"]) == (None, 10 * 3600)
+    assert await watch.ceilings(app, t0 + timedelta(hours=17, minutes=59)) == []
+    assert await watch.ceilings(app, t0 + timedelta(hours=18, minutes=1)) == [done_cid]
+
+
+async def test_consecutive_keep_going_turns_cap_at_three_unless_woken_or_step_finishes(store):
+    intercom = Intercom(store)
+    app = SimpleNamespace(store=store, intercom=intercom, cfg=load())
+    cid = await _mission(store, intercom)
+    await plans.save(store, cid, "", plans.clean(["Step 1", "Step 2", "Step 3"]))
+
+    async def finish_with_call(tid: str, name: str = "shell__run", args: str = "{}") -> None:
+        def fn(c):
+            c.execute("UPDATE turns SET state='done' WHERE id=?", (tid,))
+            c.execute("INSERT INTO messages(id, conversation_id, role, content, turn_id, "
+                      "created_at) VALUES(?, ?, 'assistant', '', ?, ?)",
+                      (f"a-{tid}", cid, tid, PAST))
+            c.execute("INSERT INTO tool_calls(id, message_id, name, arguments, state) "
+                      "VALUES(?, ?, ?, ?, 'ok')", (f"tc-{tid}", f"a-{tid}", name, args))
+        await store.write(fn)
+
+    async def newest_keep_going_turn() -> str:
+        return await store.read(lambda c: c.execute(
+            "SELECT d.turn_id FROM intercom_deliveries d JOIN intercom i ON i.id = d.intercom_id "
+            "WHERE i.to_addr=? AND json_extract(i.data, '$.keep_going') ORDER BY i.id DESC LIMIT 1",
+            (f"agent:{cid}",)).fetchone()[0])
+
+    # Initial brief turn + 3 KEEP_GOING turns that call tools (even rewriting plan__set
+    # after the first plan turn) without completing a step -> stops at Needs you on the 3rd.
+    t0 = await _ended_turn(store, intercom, cid)
+    await finish_with_call(t0, "plan__set", '{"steps": ["Step 1", "Step 2", "Step 3"]}')
+    assert await watch.check(app, cid, t0) == "line"          # KEEP_GOING #1
+    t1 = await newest_keep_going_turn()
+    await finish_with_call(t1, "shell__run")
+    assert await watch.check(app, cid, t1) == "line"          # KEEP_GOING #2
+    t2 = await newest_keep_going_turn()
+    await finish_with_call(t2, "plan__set", '{"steps": ["Step 1b", "Step 2"]}')
+    assert await watch.check(app, cid, t2) == "line"          # KEEP_GOING #3
+    t3 = await newest_keep_going_turn()
+    await finish_with_call(t3, "shell__run")
+    assert await watch.check(app, cid, t3) == "needs_you"     # capped after 3!
+    assert (await missions.get(store, cid))["status"] == "needs_you"
+
+    # User reply wakes it and resets the streak; completing a step on KEEP_GOING #3 resets
+    # the streak again so step 2 gets its own 3 nudges.
+    t_user = (await intercom.send("user", f"agent:{cid}", "try the other host"))["turn_id"]
+    await finish_with_call(t_user, "shell__run")
+    assert await watch.check(app, cid, t_user) == "line"      # KEEP_GOING #1
+    k1 = await newest_keep_going_turn()
+    await finish_with_call(k1, "shell__run")
+    assert await watch.check(app, cid, k1) == "line"          # KEEP_GOING #2
+    k2 = await newest_keep_going_turn()
+    await finish_with_call(k2, "shell__run")
+    assert await watch.check(app, cid, k2) == "line"          # KEEP_GOING #3
+    k3 = await newest_keep_going_turn()
+    await finish_with_call(k3, "plan__step", '{"step": 1, "state": "done"}')
+    assert await watch.check(app, cid, k3) == "line", "completing a step resets the streak"
+    s1 = await newest_keep_going_turn()
+    await finish_with_call(s1, "shell__run")
+    assert await watch.check(app, cid, s1) == "line"
+    s2 = await newest_keep_going_turn()
+    await finish_with_call(s2, "shell__run")
+    assert await watch.check(app, cid, s2) == "line"
+    s3 = await newest_keep_going_turn()
+    await finish_with_call(s3, "shell__run")
+    assert await watch.check(app, cid, s3) == "needs_you"
+
+

@@ -28,11 +28,9 @@ def record_texts(c, s, by: str) -> None:
         record(c, f"routine:{s.name}:reviewer", s.reviewer_prompt, by)
 
 
-async def save(app, name: str, body: dict, by: str):
-    """{label, cron or time, prompt, ...} (FIELDS): the whole schedule, made or replaced.
-    Raises Invalid with the field and one sentence. -> (the Schedule, applied)."""
-    from .. import reload
-    from ..settings import write
+def validate_body(every: dict, name: str, body: dict):
+    """{label, cron or time, prompt, ...} (FIELDS) validated against `every` (the loaded
+    schedules). Raises Invalid with the field and one sentence. -> the Schedule."""
     if not NAME.match(name):
         raise Invalid("name", "A name is lowercase letters, digits, '-' or '_', starting "
                               "with a letter.")
@@ -58,11 +56,19 @@ async def save(app, name: str, body: dict, by: str):
     if not isinstance(text, str):
         raise Invalid("reviewer_prompt", "The reviewer prompt is text.")
     body["reviewer"] = (body.get("reviewer") or f"{name}-reviewer.md") if text.strip() else ""
-    every = app.cfg.schedules
     if (old := every.get(name)) is not None:
         body = {**{k: getattr(old, k) for k in KEPT}, **body}
     s = parse(name, body, text if body["reviewer"] else None)
     check_after({k: v for k, v in every.items() if k != name}, s)
+    return s
+
+
+async def save(app, name: str, body: dict, by: str):
+    """{label, cron or time, prompt, ...} (FIELDS): the whole schedule, made or replaced.
+    Raises Invalid with the field and one sentence. -> (the Schedule, applied)."""
+    from .. import reload
+    from ..settings import write
+    s = validate_body(app.cfg.schedules, name, body)
     folder = seed.schedules_dir(files.settings_dir(app.cfg))
     async with write.lock():
         files.write_toml(folder / f"{name}.toml", s.raw())

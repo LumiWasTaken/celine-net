@@ -5,8 +5,9 @@ again (no live or queued turn, no running job, no message waiting to land, there
 its sub-agents: sub_agents/report.quiet; the time limit's notice does not count) and it
 is not locked (conversations/store.locked), its plan (plans/) decides:
 - a step is open, or it has no plan yet: one `notice` starts its next turn
-  (KEEP_GOING). When the turn that line started called no tool, or the turn ended
-  another way than done or capped (a Stop, a failure), no line follows;
+  (KEEP_GOING). When the turn that line started called no tool, or MAX_KEEP_GOING
+  consecutive KEEP_GOING turns have already run without a wake or a completed step, or
+  the turn ended another way than done or capped (a Stop, a failure), no line follows;
 - past the time limit: one line OVER, whatever the plan; after it, Needs you, the note
   PAST;
 - it asked at a checkpoint (the plan waits): Needs you, the note WAITING;
@@ -26,8 +27,10 @@ past it an active mission is stopped, its note why (`ceilings`, looked at every 
 seconds), as a routine past its own.
 
 The house's hold (hold.py: frozen, or paused with no model answering) is no time of a
-mission's: when a hold ends, every mission still open gets its length (`credit`): its
-ceiling counts it off, and its time limit and minimum time move later by it. A request
+mission's: when a hold ends, every active mission gets its length (`credit`): its
+ceiling counts it off, and every open mission's time limit and minimum time move later
+by it. Time spent in `needs_you` or `done` is tracked in `missions.paused_at` and added
+to `held_seconds` when the mission returns to `active` (`missions/store.py`). A request
 that waits for the user inside a turn of the mission or of a sub-agent under it
 (approvals.py) is no time of its either: meanwhile its ceiling does not stop it, and
 once the request closes the mission gets the wait the same way (`asking`).
@@ -55,6 +58,7 @@ from .skill import record, stop
 
 log = logging.getLogger("celine.missions")
 LOOK = 60.0         # seconds between two looks for a check-in that is due
+MAX_KEEP_GOING = 3  # consecutive KEEP_GOING turns without a wake or a completed step
 NOTE = "The mission's last turn ended without marking the mission done."
 FAILED = "The mission's last turn failed: {reason}"
 PAST = "The time limit passed before the mission was marked done."
@@ -85,10 +89,34 @@ def _cut(c: sqlite3.Connection, turn_id: str | None) -> str | None:
         (r["state"], r["reason_code"]))
 
 
+def _only_keep_going(c: sqlite3.Connection, turn_id: str) -> bool:
+    rows = [json.loads(d or "{}") for (d,) in c.execute(
+        "SELECT i.data FROM intercom_deliveries d JOIN intercom i ON i.id = d.intercom_id "
+        "WHERE d.turn_id=?", (turn_id,))]
+    return bool(rows) and all(r.get("keep_going") and not r.get("over") for r in rows)
+
+
+def _advanced_plan(c: sqlite3.Connection, turn_id: str, first_plan: str | None) -> bool:
+    if turn_id == first_plan:
+        return True
+    for (args,) in c.execute(
+            "SELECT tc.arguments FROM tool_calls tc JOIN messages m ON m.id = tc.message_id "
+            "WHERE m.turn_id=? AND tc.state='ok' AND tc.name='plan__step'", (turn_id,)):
+        try:
+            d = json.loads(args or "{}")
+        except ValueError:
+            continue
+        if isinstance(d, dict) and d.get("state") == "done":
+            return True
+    return False
+
+
 def _may_go_on(c: sqlite3.Connection, turn_id: str) -> bool:
-    """Turn `turn_id` ended done or capped, and unless only KEEP_GOING started it, it
-    called a tool."""
-    r = c.execute("SELECT state FROM turns WHERE id=?", (turn_id,)).fetchone()
+    """Turn `turn_id` ended done or capped, called a tool when only KEEP_GOING started
+    it, and fewer than MAX_KEEP_GOING consecutive KEEP_GOING turns have run without a
+    wake or a completed step."""
+    r = c.execute("SELECT conversation_id, state, rowid FROM turns WHERE id=?",
+                  (turn_id,)).fetchone()
     if r is None or r["state"] not in ("done", "capped"):
         return False
     started = [json.loads(d or "{}").get("keep_going") for (d,) in c.execute(
@@ -96,8 +124,25 @@ def _may_go_on(c: sqlite3.Connection, turn_id: str) -> bool:
         "WHERE d.turn_id=?", (turn_id,))]
     if not started or not all(started):
         return True
-    return c.execute("SELECT 1 FROM tool_calls tc JOIN messages m ON m.id = tc.message_id "
-                     "WHERE m.turn_id=? LIMIT 1", (turn_id,)).fetchone() is not None
+    if c.execute("SELECT 1 FROM tool_calls tc JOIN messages m ON m.id = tc.message_id "
+                 "WHERE m.turn_id=? LIMIT 1", (turn_id,)).fetchone() is None:
+        return False
+    cid = r["conversation_id"]
+    first_plan = (c.execute(
+        "SELECT t.id FROM turns t JOIN messages m ON m.turn_id = t.id "
+        "JOIN tool_calls tc ON tc.message_id = m.id "
+        "WHERE t.conversation_id=? AND tc.state='ok' AND tc.name IN ('plan__set', 'plan__step') "
+        "ORDER BY t.created_at ASC, t.rowid ASC LIMIT 1", (cid,)).fetchone() or [None])[0]
+    streak = 0
+    for (tid,) in c.execute(
+            "SELECT id FROM turns WHERE conversation_id=? AND rowid <= ? "
+            "ORDER BY created_at DESC, rowid DESC", (cid, r["rowid"])):
+        if not _only_keep_going(c, tid) or _advanced_plan(c, tid, first_plan):
+            break
+        streak += 1
+        if streak >= MAX_KEEP_GOING:
+            return False
+    return True
 
 
 async def check(app, cid: str, turn_id: str | None) -> str | None:
@@ -223,16 +268,16 @@ async def ceilings(app, at: datetime, asking: frozenset[str] = frozenset()) -> l
 
 async def credit(app, seconds: int, only: str | None = None) -> list[str]:
     """The house held every mission `seconds` (hold.py), or a request held mission
-    `only`: each one active or needing the user gets them; its time limit and minimum
-    time move later by them, the time limit's notice with it. -> the missions
-    credited."""
+    `only`: each active one gets them on its ceiling, and each one active or needing the
+    user has its time limit and minimum time moved later by them, the time limit's
+    notice with it. -> the missions credited."""
     out = []
     for status in ("active", "needs_you"):
         for row in await missions.list(app.store, status):
             if only is not None and row["conversation_id"] != only:
                 continue
             cid, later = row["conversation_id"], timedelta(seconds=seconds)
-            changes = {"held_seconds": row["held_seconds"] + seconds}
+            changes = {"held_seconds": row["held_seconds"] + seconds} if status == "active" else {}
             for key in ("until", "min_until"):
                 if row[key]:
                     changes[key] = ids.iso(datetime.fromisoformat(row[key]) + later)
@@ -242,7 +287,8 @@ async def credit(app, seconds: int, only: str | None = None) -> list[str]:
                     await app.intercom.cancel(int(row["wake_id"]))
                 changes["wake_id"] = await missions.book_time_limit(
                     app.intercom, cid, datetime.fromisoformat(changes["until"]))
-            await missions.update(app.store, cid, changes)
+            if changes:
+                await missions.update(app.store, cid, changes)
             out.append(cid)
     return out
 

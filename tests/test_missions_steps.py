@@ -101,6 +101,7 @@ async def _started(store, cid: str) -> str:
 
 
 async def test_a_mission_turn_that_ends_with_nothing_to_wake_it_goes_on_once(store):
+    assert watch.MAX_KEEP_GOING == 3
     app = SimpleNamespace(store=store, intercom=Intercom(store), cfg=boot.load())
     report = await conversations.create(store, "Her chat")
     cid = await _mission(store, report_to=report)

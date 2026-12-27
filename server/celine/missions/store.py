@@ -14,7 +14,8 @@ from ..core.event_types import MISSION_STATE
 # its plan is the conversation's (plans/store.py): a row reads it as `plan` (its text),
 # `steps` and `step` (the number of the step it is on, None when none is)
 FIELDS = ("name", "terminal", "brief", "artifact", "report_to", "until", "min_until", "wake_id",
-          "check_in", "status", "note", "held_seconds", "started_by")
+          "check_in", "status", "note", "held_seconds", "paused_at", "sub_agents_base",
+          "started_by")
 # what a row reads of its conversation: an unnamed mission is named as a chat is (the
 # title role, after its first reply)
 _SELECT = ("SELECT m.*, c.title, c.title_auto, c.created_at, c.updated_at, "
@@ -85,12 +86,24 @@ def state_event(row: dict) -> dict:
             "steps": row.get("steps") or [], "step": row.get("step")}
 
 
+def _seconds_between(start: str | None, end: str) -> int:
+    if not start:
+        return 0
+    try:
+        return max(0, int((datetime.fromisoformat(end) -
+                           datetime.fromisoformat(start)).total_seconds()))
+    except ValueError:
+        return 0
+
+
 async def create(store, cid: str, fields: dict) -> None:
     """The row of a new mission: name, terminal and brief at least; status
     active unless given."""
     cols = _known(fields)
     ts = now()
     cols.setdefault("status", "active")
+    if cols["status"] in ("needs_you", "done") and "paused_at" not in cols:
+        cols["paused_at"] = ts
     cols.update(conversation_id=cid, created_at=ts, updated_at=ts)
     names = ", ".join(cols)
     marks = ", ".join("?" * len(cols))
@@ -103,21 +116,50 @@ async def update(store, cid: str, fields: dict) -> None:
     cols = _known(fields)
     if not cols:
         return
-    cols["updated_at"] = now()
-    sets = ", ".join(f"{k}=?" for k in cols)
-    await store.write(lambda c: c.execute(
-        f"UPDATE missions SET {sets} WHERE conversation_id=?", (*cols.values(), cid)))
+    ts = now()
+    cols["updated_at"] = ts
+
+    def fn(c: sqlite3.Connection) -> None:
+        row_cols = dict(cols)
+        if "status" in row_cols and "paused_at" not in row_cols:
+            if row_cols["status"] in ("needs_you", "done"):
+                cur = c.execute("SELECT paused_at FROM missions WHERE conversation_id=?",
+                                (cid,)).fetchone()
+                row_cols["paused_at"] = (cur["paused_at"] if cur and cur["paused_at"] else ts)
+            else:
+                row_cols["paused_at"] = None
+        sets = ", ".join(f"{k}=?" for k in row_cols)
+        c.execute(f"UPDATE missions SET {sets} WHERE conversation_id=?",
+                  (*row_cols.values(), cid))
+
+    await store.write(fn)
 
 
 def set_status_sync(c: sqlite3.Connection, store, cid: str, status: str, note: str | None,
                     only_from: str | None = None) -> dict | None:
     """Inside a write: the one place a mission's status changes (missions/skill.record
     adds what follows a change), the open pages told. `only_from`: only a mission in that
-    status changes. -> its row, None when nothing changed."""
-    if not c.execute("UPDATE missions SET status=?, note=?, updated_at=? WHERE "
-                     "conversation_id=? AND status = coalesce(?, status)",
-                     (status, note, now(), cid, only_from)).rowcount:
+    status changes. Entering `needs_you` or `done` records `paused_at`; returning from
+    either to `active` adds that pause to `held_seconds`. -> its row, None when nothing
+    changed."""
+    cur = c.execute("SELECT status, held_seconds, paused_at FROM missions WHERE "
+                    "conversation_id=? AND status = coalesce(?, status)",
+                    (cid, only_from)).fetchone()
+    if cur is None:
         return None
+    ts = now()
+    held = int(cur["held_seconds"] or 0)
+    paused_at = cur["paused_at"]
+    if status in ("needs_you", "done"):
+        if cur["status"] not in ("needs_you", "done") or not paused_at:
+            paused_at = ts
+    else:
+        if status == "active" and cur["status"] in ("needs_you", "done") and paused_at:
+            held += _seconds_between(paused_at, ts)
+        paused_at = None
+    c.execute("UPDATE missions SET status=?, note=?, held_seconds=?, paused_at=?, "
+              "updated_at=? WHERE conversation_id=?",
+              (status, note, held, paused_at, ts, cid))
     row = _row(c, cid)
     event = state_event(row)
     store.global_event(c, event.pop("type"), event)
@@ -129,6 +171,22 @@ def set_status_sync(c: sqlite3.Connection, store, cid: str, status: str, note: s
                note or ("Waiting for you" if status == "needs_you" else "Done"),
                homes.of(c, cid)["link"], f"mission:{cid}")
     return row
+
+
+def reset_stretch_sync(c: sqlite3.Connection, cid: str) -> None:
+    """Inside a write: the user resumes an ended mission (stopped or done), so its
+    ceiling and sub-agent budget count from now."""
+    r = c.execute("SELECT status, created_at FROM missions WHERE conversation_id=?",
+                  (cid,)).fetchone()
+    if r is None:
+        return
+    from ..conversations.store import family
+    ts = now()
+    held = _seconds_between(r["created_at"], ts)
+    paused_at = ts if r["status"] in ("needs_you", "done") else None
+    base = len(family(c, cid)) - 1
+    c.execute("UPDATE missions SET held_seconds=?, paused_at=?, sub_agents_base=? "
+              "WHERE conversation_id=?", (held, paused_at, base, cid))
 
 
 def _known(fields: dict) -> dict:

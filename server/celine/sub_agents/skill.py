@@ -295,7 +295,7 @@ class SubAgents:
                 f"template out.")
         if known is not None:
             return mine, known, None, None
-        if (refusal := await self._over_cap(store, parent, len(mine))):
+        if (refusal := await self._over_cap(store, parent, mine)):
             return mine, None, None, refusal
         if folder is None:
             return mine, None, None, None
@@ -438,16 +438,30 @@ class SubAgents:
         have = set(reg.skills) if reg is not None else set()
         return {*skills.names(), skills.META, *have}
 
-    async def _over_cap(self, store, parent: str, started: int) -> str | None:
-        """The refusal when `parent` is a mission that started its Sub-agents per mission
-        (Settings, Advanced; 0 none) already, else None."""
+    async def _over_cap(self, store, parent: str, mine: list[dict]) -> str | None:
+        """The refusal when `parent` is in a mission whose subtree started its
+        Sub-agents per mission (Settings, Advanced; 0 none) already, else None."""
         cap = self.cfg.r("mission_max_sub_agents")
-        if not cap or started < cap or not await store.read(lambda c: c.execute(
-                "SELECT 1 FROM conversations WHERE id=? AND kind='mission'",
-                (parent,)).fetchone()):
+        if not cap:
             return None
-        return (f"This mission has started its {cap} sub-agent{'' if cap == 1 else 's'}, "
-                f"the most it may. Give one that is done a new brief under its name.")
+
+        def fn(c: sqlite3.Connection) -> int | None:
+            top = homes.root(c, parent)
+            if top is None or top["kind"] != "mission":
+                return None
+            r = c.execute("SELECT sub_agents_base FROM missions WHERE conversation_id=?",
+                          (top["id"],)).fetchone()
+            base = int(r[0] or 0) if r else 0
+            return len(conversations.family(c, top["id"])) - 1 - base
+
+        started = await store.read(fn)
+        if started is None or started < cap:
+            return None
+        said = (f"This mission has started its {cap} sub-agent{'' if cap == 1 else 's'}, "
+                f"the most it may.")
+        if any(not a["working"] for a in mine):
+            said += " Give one that is done a new brief under its name."
+        return said
 
     async def stop_agent(self, sub: str) -> None:
         """Its turn, its jobs, the messages it scheduled that have not landed, and the

@@ -140,5 +140,6 @@ def test_the_help_text_carries_the_configured_name():
     cfg = load()
     cfg.agent.name, cfg.agent.pronouns = "Tink", "he"
     a = ap.Approvals(cfg)
+    assert "routine" in ap.KINDS and "Routines page." in a._help("routine")
     assert a._help("agent").startswith("Tink's persona") and "Settings, Tink." in a._help("agent")
     assert "Tink proposes" in a._help("settings")
