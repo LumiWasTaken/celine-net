@@ -53,6 +53,8 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
+      CELINE_LOGIN: ${CELINE_LOGIN:-on}
+      CELINE_PUBLISH: ${CELINE_PUBLISH:-127.0.0.1:8766}
       CELINE_TRUSTED_PROXIES: ${CELINE_TRUSTED_PROXIES:-}
       CELINE_ALLOWED_HOSTS: ${CELINE_ALLOWED_HOSTS:-}
       DISCORD_LINK_URL: http://discord-link:8768/mcp
@@ -179,6 +181,7 @@ services:
     # /tmp in memory: Brave's shared memory and cache; counts against the 3 GB
     tmpfs:
       - /tmp:size=1g,mode=1777
+    shm_size: "1g"
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://127.0.0.1:8771/health"]
       interval: 30s
@@ -197,7 +200,7 @@ services:
   # (default 04:00) it recreates the shellbox. It holds the Docker socket for that, so it
   # has no network and runs nothing else.
   shellbox-manager:
-    profiles: [shellbox]
+    profiles: [shellbox-reset]
     image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-shellbox-manager:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging

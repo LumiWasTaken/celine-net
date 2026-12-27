@@ -91,19 +91,25 @@ OpenAI-compatible server, and with OpenRouter or Anthropic if you have a key.
 
 ## Run it
 
-It runs on an x86-64 Linux machine with Docker Engine 26 or newer.
+Needs Docker Engine 26 or newer (or Docker Desktop on Windows/Mac).
+
+**Guided setup (easiest):**
+- Windows: double-click `setup.bat` (or run `.\setup.bat` in PowerShell)
+- Linux / macOS: run `./setup.sh`
+
+Or manually:
 
 ```sh
-cp .env.example .env          # set TZ to your time zone; CELINE_PUBLISH=8766 to reach it from other devices
 docker compose pull
-docker compose up -d --no-build
+docker compose up -d
 docker compose exec -u celine celine cat /data/app/setup-code.txt
 ```
 
-`.env` pulls the images from GitHub and starts the agent's Linux box, its browser, web
-search and the Discord and WhatsApp connectors along with the app. Remove the services
-you don't want from `COMPOSE_PROFILES`. To build the images on your machine instead,
-remove `CELINE_IMAGES` and `CELINE_TAG` from `.env` and run `docker compose up -d --build`.
+By default `docker compose` pulls prebuilt images from GitHub and starts the core app.
+Copy `.env.example` to `.env` (or run `setup.bat` / `./setup.sh`) to enable optional
+services in `COMPOSE_PROFILES` (`web`, `shellbox`, `shellbox-reset`, `browser`, `discord`,
+`whatsapp`, `reranker`). To build images locally instead of pulling, run
+`docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`.
 
 With `CELINE_PUBLISH=8766` in `.env`, open `http://<this machine's LAN address>:8766` on any
 device of your network (your phone, the agent's Mac), enter the setup code (the last command
