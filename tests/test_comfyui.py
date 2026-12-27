@@ -807,3 +807,35 @@ async def test_the_note_says_only_a_wait_in_the_queue_never_what_the_block_shows
     finally:
         server.POLL = poll
     assert notes == ["Waiting in the queue, 2 ahead", "Waiting in the queue", ""]
+
+
+async def test_batches_api_accepts_variant_and_sources_plus_legacy_mode_and_source():
+    from types import SimpleNamespace as NS
+
+    import httpx
+    from fastapi import FastAPI
+
+    from celine.comfyui import api as comfy_api, batches
+    seen: list[list[dict]] = []
+
+    class Runner:
+        async def create(self, kind, items, *, count=1):
+            seen.append(items)
+            for i in items:
+                tidied, bad = batches.tidy(i)
+                assert not bad, bad
+                assert tidied.get("mode") == "fast"
+                assert tidied.get("sources") == ["f5ef648c"]
+            return {"id": "b1", "kind": kind, "conversation_id": None, "tool_call_id": None,
+                    "state": "done", "created_at": "2026-10-01T00:00:00+00:00",
+                    "finished_at": "2026-10-01T00:00:01+00:00", "items": []}
+
+    app = FastAPI()
+    app.state.services = NS(batches=Runner(), llm=True)
+    app.include_router(comfy_api.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as h:
+        r1 = await h.post("/api/batches", json={
+            "kind": "images", "items": [{"prompt": "cat", "variant": "fast", "sources": ["f5ef648c"]}]})
+        r2 = await h.post("/api/batches", json={
+            "kind": "images", "items": [{"prompt": "cat", "mode": "fast", "source": "f5ef648c"}]})
+    assert r1.status_code == 200 and r2.status_code == 200 and len(seen) == 2

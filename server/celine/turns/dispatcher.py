@@ -64,7 +64,9 @@ class Dispatcher:
 
     def notify(self) -> None:
         """Called after anything is enqueued. Never awaits."""
-        self._wake.set()
+        self._gen = getattr(self, "_gen", 0) + 1
+        old, self._wake = self._wake, anyio.Event()
+        old.set()
 
     def user_wrote(self, cid: str) -> None:
         """A message from the user waits for the live turn of `cid` (it lands at its next
@@ -313,7 +315,7 @@ class Dispatcher:
         from ..sub_agents.cli import CliBackend
         return CliBackend(app, cid, cli, clock)
 
-    async def _held(self) -> None:
+    async def _held(self, seen: int | None = None) -> None:
         """While the agent is paused (hold.py) and a turn waits for it: its servers are asked
         again (router.revisit, at most every RETRY_DOWN), then until the router's state
         changes, a turn is queued (one of an agent whose model answers runs) or
@@ -323,7 +325,7 @@ class Dispatcher:
         if models is None:                  # resumed meanwhile: claim again
             return
         if not await self.store.read(lambda c: any_held(c, models)):
-            await self._wait_for_work()
+            await self._wait_for_work(seen)
             return
         await self.llm.router.revisit(AGENT_ROLES)
         if not self.llm.router.paused:
@@ -333,13 +335,15 @@ class Dispatcher:
                 await wait()
                 tg.cancel_scope.cancel()
             tg.start_soon(first, lambda: self.llm.router.wait_change(HOLD_RECHECK))
-            tg.start_soon(first, self._wait_for_work)
+            tg.start_soon(first, lambda: self._wait_for_work(seen))
 
-    async def _wait_for_work(self) -> None:
+    async def _wait_for_work(self, seen: int | None = None) -> None:
         """Until notify(). Every queued turn is announced: the startup sweep runs
         before the workers, and each worker claims once before it waits."""
-        await self._wake.wait()
-        self._wake = anyio.Event()
+        wake = self._wake
+        if seen is not None and getattr(self, "_gen", 0) != seen:
+            return
+        await wake.wait()
 
     async def _worker(self, worker_id: str) -> None:
         """One worker for as long as the app runs. An error outside a turn (a store
@@ -369,12 +373,13 @@ class Dispatcher:
         """One look for a turn, and the turn when there is one. -> False when the
         worker ends (a shutdown)."""
         from ..guard.freeze import frozen
+        seen = getattr(self, "_gen", 0)
         hold = await agent_hold(self.store, self.llm)
         if hold == "frozen":            # the unfreeze wakes them (notify)
-            await self._wait_for_work()
+            await self._wait_for_work(seen)
             return True
         if self._workers.index(worker_id) >= self._cap():
-            await self._wait_for_work()
+            await self._wait_for_work(seen)
             return True
         # paused: its own turns wait for a host of its own; a sub-agent or drone whose own
         # model answers goes on
@@ -382,9 +387,9 @@ class Dispatcher:
                                  None if hold is None else self.llm.router.answering())
         if turn is None:
             if hold is None:
-                await self._wait_for_work()
+                await self._wait_for_work(seen)
             else:
-                await self._held()
+                await self._held(seen)
             return True
         # the token opens before the second look: a freeze after that look finds it
         # live and stops it (freeze._stop_all); the DB column seeds it, covering the

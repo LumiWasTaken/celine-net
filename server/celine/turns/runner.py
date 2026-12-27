@@ -556,13 +556,25 @@ async def _stream_one(store, cid, tid, parent, backend, messages, tools, token,
     echo = prefix if (prefix and messages and messages[-1].get("role") == "assistant"
                       and messages[-1].get("content") == prefix) else ""
     held: list[str] = []
-    # text deltas go out together, at most every DELTA_EVERY seconds: one write and one
-    # event per flush, with the reply so far on the row
+    # text and reasoning deltas go out batched, at most every DELTA_EVERY seconds,
+    # keeping the single SQLite writer free under fast reasoning streams
     pending: list[str] = []
+    pending_reasoning: list[str] = []
     flushed_at = 0.0
+    reasoning_flushed_at = 0.0
+
+    async def flush_reasoning() -> None:
+        nonlocal reasoning_flushed_at
+        reasoning_flushed_at = time.monotonic()
+        if pending_reasoning:
+            text = "".join(pending_reasoning)
+            pending_reasoning.clear()
+            await store.append_event(cid, MESSAGE_REASONING,
+                                     {"message_id": mid, "text": text})
 
     async def flush() -> None:
         nonlocal flushed_at
+        await flush_reasoning()
         flushed_at = time.monotonic()
         if pending:
             text = "".join(pending)
@@ -598,16 +610,22 @@ async def _stream_one(store, cid, tid, parent, backend, messages, tools, token,
                 if token.cancelled:
                     break
                 if isinstance(ev, TextDelta):
+                    if pending_reasoning:
+                        await flush_reasoning()
                     if echo:
                         held.append(ev.text)
                         await release()
                     else:
                         await emit(ev.text)
                 elif isinstance(ev, ReasoningDelta):
-                    thinking.append(ev.text)
-                    await store.append_event(cid, MESSAGE_REASONING,
-                                             {"message_id": mid, "text": ev.text})
+                    if ev.text:
+                        thinking.append(ev.text)
+                        pending_reasoning.append(ev.text)
+                        if time.monotonic() - reasoning_flushed_at >= DELTA_EVERY:
+                            await flush_reasoning()
                 elif isinstance(ev, ToolCallDelta):
+                    if pending_reasoning:
+                        await flush_reasoning()
                     # accumulate by index: providers send the name in the first delta,
                     # the last, or reuse an index (the call's id is ours, turns.call_id)
                     slot = acc.setdefault(ev.index, {"name": None, "arguments": ""})

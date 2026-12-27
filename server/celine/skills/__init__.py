@@ -452,9 +452,12 @@ class Registry:
 
     def _rank(self) -> dict[str, int]:
         """Each skill's place: the built-in and plugin skills as `build` makes them, the
-        `skills` skill, then the MCP servers as the config lists them. A skill outside
-        these (a test's) follows, in the order it was registered (the sort is stable)."""
-        order = [*names(), META, *(getattr(self.cfg, "mcp", None) or {})]
+        `skills` skill, then the MCP servers as the config and plugins list them. A skill
+        outside these (a test's) follows, in the order it was registered."""
+        from .. import plugins
+        plugin_mcp = [sid for p in plugins.all()
+                      for sid in (p.manifest.get("servers") or {})]
+        order = [*names(), META, *(getattr(self.cfg, "mcp", None) or {}), *plugin_mcp]
         return {name: i for i, name in enumerate(dict.fromkeys(order))}
 
     def remove(self, name: str) -> None:

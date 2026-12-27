@@ -231,6 +231,7 @@ class Pool:
         self.handlers: dict[str, tuple[tuple[str, ...], Handler]] = {}
         self.ids = [f"app-{new_id()[:8]}" for _ in range(workers)]
         self._wake = anyio.Event()
+        self._gen = 0
         self._back = False
         self._stopping = False
 
@@ -243,7 +244,9 @@ class Pool:
         return wid
 
     def notify(self) -> None:
-        self._wake.set()
+        self._gen += 1
+        old, self._wake = self._wake, anyio.Event()
+        old.set()
 
     def host_back(self, _pid: str = "") -> None:
         """The gateway saw a host come back (Router.on_reachable)."""
@@ -270,15 +273,16 @@ class Pool:
         from .guard.freeze import frozen
         while not self._stopping:
             try:
+                seen = self._gen
                 if await frozen(self.store) is not None:
-                    await self._idle(IDLE_MAX)   # the unfreeze wakes them (notify)
+                    await self._idle(IDLE_MAX, seen)   # the unfreeze wakes them (notify)
                     continue
                 if self._back:
                     self._back = False
                     await wake(self.store, now=self.clock())
                 item = await claim(self.store, worker, list(self.handlers), now=self.clock())
                 if item is None:
-                    await self._idle()
+                    await self._idle(seen=seen)
                     continue
                 self.notify()            # another idle worker looks too
                 await self.run_one(item, worker)
@@ -288,14 +292,18 @@ class Pool:
                 log.exception("work loop failed", extra={"event": "work.loop_failed"})
                 await self._idle()
 
-    async def _idle(self, secs: float | None = None) -> None:
+    async def _idle(self, secs: float | None = None, seen: int | None = None) -> None:
+        wake_ev = self._wake
+        if seen is not None and self._gen != seen:
+            return
         if secs is None:
             due = await next_due(self.store, list(self.handlers))
             secs = IDLE_MAX if due is None else \
                 min(IDLE_MAX, max(0.05, (due - self.clock()).total_seconds()))
+        if seen is not None and self._gen != seen:
+            return
         with anyio.move_on_after(secs):
-            await self._wake.wait()
-        self._wake = anyio.Event()
+            await wake_ev.wait()
 
     def _down(self, roles: tuple[str, ...]) -> str | None:
         """The sentence why no server of `roles` answers, else None."""

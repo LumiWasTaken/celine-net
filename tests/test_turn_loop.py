@@ -229,3 +229,22 @@ async def test_a_stop_before_any_word_leaves_no_empty_reply(store, cfg):
         c.execute("SELECT active_leaf_id FROM conversations WHERE id=?", (cid,)).fetchone()[0],
         c.execute("SELECT id FROM messages WHERE role='user'").fetchone()[0]))
     assert (state, replies, leaf) == ("aborted", 0, user)
+
+
+async def test_reasoning_deltas_batch_and_flush_before_text(store, cfg):
+    from celine.backends.base import ReasoningDelta
+    cid = await conversations.create(store)
+    stream = [*([ReasoningDelta("t")] * 40), TextDelta("answer"), Done(reason="stop")]
+    b = Replies([stream])
+    await _run(store, cfg, _registry(cfg), cid, b)
+    evs = await store.read(lambda c: [(r[0], json.loads(r[1])) for r in c.execute(
+        "SELECT type, data FROM events WHERE conversation_id=? AND type IN "
+        "('message.reasoning', 'message.delta') ORDER BY seq", (cid,))])
+    kinds = [t for t, _ in evs]
+    assert kinds[0] == "message.reasoning" and kinds[-1] == "message.delta"
+    assert kinds.index("message.delta") == kinds.count("message.reasoning"), \
+        "every reasoning chunk flushes before the first text delta"
+    assert len([t for t in kinds if t == "message.reasoning"]) < 5, \
+        "fast reasoning tokens are batched rather than committed one by one"
+    joined = "".join(d["text"] for t, d in evs if t == "message.reasoning")
+    assert joined == "t" * 40

@@ -400,10 +400,12 @@ async def _off(services) -> list[dict[str, Any]]:
     screen = services.mcp.skills.get("macscreen")
     if screen is not None and screen.client is not None:
         meta.update(getattr(await screen.client.call_tool("permissions", {}), "meta", None) or {})
+    from celine.settings import form as settings_form
     saved = services.cfg.settings.plugins.get("mac") or {}
-    if saved.get("share") and saved.get("token"):
+    token = saved.get("token") or settings_form.read_secret(services.cfg, "mac", "token")
+    if saved.get("share") and token:
         async with httpx.AsyncClient(timeout=GRANTS_SECONDS, headers={
-                "Authorization": f"Bearer {saved['token']}"}) as client:
+                "Authorization": f"Bearer {token}"}) as client:
             r = await client.get(saved["share"].rstrip("/") + "/grants")
         if r.status_code == 200:
             meta.update(r.json())

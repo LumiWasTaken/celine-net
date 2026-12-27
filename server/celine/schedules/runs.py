@@ -1142,7 +1142,7 @@ class Scheduler:
             raise RunFailed(FROZEN, frozen=True)
         if state == "aborted":
             raise RunFailed("Stopped", stopped=True)
-        if state == "failed":
+        if state in ("failed", "capped", "interrupted"):
             raise RunFailed(reason or "The turn failed", code=code)
 
     def _reviewer_backend(self, cid: str, s):

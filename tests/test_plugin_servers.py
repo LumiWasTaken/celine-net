@@ -399,8 +399,7 @@ async def test_check_lists_each_server_and_each_grant_the_screen_lacks(tmp_path,
         lambda req: httpx.Response(200, json={"full_disk_access": False, "local_network": False})
         if req.url.path == "/grants" and req.headers["authorization"] == "Bearer tok"
         else httpx.Response(404))))
-    cfg.settings.plugins["mac"] = {"url": "http://mac:8765", "share": "http://mac:8766",
-                                   "token": "tok"}
+    cfg.settings.plugins["mac"] = {"url": "http://mac:8765", "share": "http://mac:8766"}
     got = await copies(services, p)
     assert got["lines"] == [
         {"text": "Full Disk Access is off: a folder like Desktop or Documents waits for a "

@@ -26,7 +26,8 @@ router = APIRouter(prefix="/api")
 
 class ImageItemIn(BaseModel):
     prompt: str = Field(min_length=1)
-    source: str | None = None          # an image attachment's id: an edit
+    sources: list[str] | None = None
+    source: str | None = None          # single-source shorthand -> sources
     preset: str | None = None
     negative: str | None = None
     width: int | None = None
@@ -34,7 +35,8 @@ class ImageItemIn(BaseModel):
     seed: int | None = None
     model: str | None = None
     loras: list[str] | None = None
-    mode: str | None = None
+    variant: str | None = None
+    mode: str | None = None            # legacy alias -> variant
 
 
 class MusicItemIn(BaseModel):
@@ -107,7 +109,15 @@ async def get_batch(request: Request, bid: str) -> dict:
 @router.post("/batches")
 async def start_batch(request: Request, body: BatchIn) -> dict:
     runner = _runner(request)
-    items = [i.model_dump(exclude_none=True) for i in body.items]
+    items = []
+    for raw in body.items:
+        d = raw.model_dump(exclude_none=True)
+        if body.kind == "images":
+            if (src := d.pop("source", None)) and not d.get("sources"):
+                d["sources"] = [src]
+            if (mode := d.pop("mode", None)) and not d.get("variant"):
+                d["variant"] = mode
+        items.append(d)
     try:
         b = await runner.create(body.kind, items, count=body.count)
     except batches_mod.TooMany as e:
