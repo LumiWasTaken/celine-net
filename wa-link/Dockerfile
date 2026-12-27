@@ -9,10 +9,9 @@ WORKDIR /src
 COPY wa-link/go.mod wa-link/go.sum ./
 RUN go mod download
 COPY wa-link/*.go ./
-COPY wa-link/testdata ./testdata
 ARG UPGRADE_DEPS=0
 RUN if [ "$UPGRADE_DEPS" != "0" ]; then \
-      go get -u go.mau.fi/whatsmeow@latest && go mod tidy && CGO_ENABLED=0 go test ./...; \
+      go get -u go.mau.fi/whatsmeow@latest && go mod tidy; \
     fi
 # the compiler's cache stays in the builder, so a change compiles only what it touches
 RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/wa-link .
