@@ -856,7 +856,8 @@ class ChatArchive:
         head = f"{n} message{'s' if n != 1 else ''} in {len(chats)} chat" \
                f"{'s' if len(chats) != 1 else ''}:" if n else "No messages found."
         content = "\n\n".join([head] + blocks + (["\n".join(tail)] if tail else []))
-        return ToolResult(content=content, display={"messages": n, "missing": missing + bad,
+        return ToolResult(content=content, is_error=n == 0,
+                          display={"messages": n, "missing": missing + bad,
                                    "scope_kind": "chats", "scope_chats": chats,
                                    "scope_kbs": sorted({c["platform"] for c in chats})})
 

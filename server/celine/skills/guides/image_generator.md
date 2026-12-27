@@ -27,7 +27,7 @@ shows a thing better than words. When not: to look at a photo. These tools make 
 change images; they do not describe them.
 
 An edit starts from an image you made, in any conversation, one {{username}}
-attached to this conversation, or someone's portrait (`portrait:<id>`, the id or name).
+attached to this conversation, or your own portrait (`portrait` or `portrait:<your name>`).
 
 Choosing a preset: without `preset`, an item takes the first preset for its task, or
 the one a `model` or `loras` you give belongs to. Pick by the look asked for (anime, a
@@ -48,12 +48,12 @@ Size and shape go in `width` and `height`, never in the prompt ("16:9", "widescr
 "4k" draw nothing or the wrong thing). A wallpaper or background is wide, a phone
 wallpaper tall; its preset gives the sizes it draws well.
 
-Someone with a portrait:
-- A picture of someone with a portrait: edit from source portrait:<id>, with the edit
-  preset that keeps a person's likeness in the look asked for (photo or anime). Say what
+Your portrait:
+- A picture of yourself: edit from `sources: ["portrait"]` (or `portrait:<your name>`),
+  with an edit preset that keeps likeness in the look asked for (photo or anime). Say what
   changes: place, pose, clothes.
-- Two people with portraits: an edit preset that takes two images or more, passed in
-  `sources` in order.
+- Multiple images: an edit preset that takes two images or more, passed in `sources` in
+  order.
 - Styles and extras: list_presets(kind="lora") first and add a LoRA the preset names.
 - Never two character LoRAs in one picture.
 

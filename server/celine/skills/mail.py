@@ -21,7 +21,7 @@ from html.parser import HTMLParser
 from datetime import date, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Literal, Callable
 
 import anyio
 
@@ -680,7 +680,8 @@ class Email:
     @tool(read_only=False, open_world=True)
     async def mark(self, ctx: ToolContext,
                    ids: Annotated[list[str], "Message ids such as INBOX:4521."],
-                   state: Annotated[str, "read, unread, flagged or unflagged."]) -> ToolResult:
+                   state: Annotated[Literal["read", "unread", "flagged", "unflagged"],
+                                    "read, unread, flagged or unflagged."]) -> ToolResult:
         """Mark messages read or unread, or flag and unflag them. Reading a message
         already marks it read. Returns: what changed."""
         flag = {"read": ("+", "\\Seen"), "unread": ("-", "\\Seen"),

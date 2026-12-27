@@ -101,9 +101,12 @@ class Step(TypedDict):
                                      "select: the option. press: keys separated by spaces, "
                                      "like Enter, or Control+a, or ArrowDown ArrowDown Enter. "
                                      "find: words on the page. wait: words to wait for. "
-                                     "upload: file paths in your home separated by spaces. "
-                                     "accept: the answer to a prompt. locate: what to find on "
-                                     "the screen, in words, like the blue Sign in button."]]
+                                     "upload: file paths in ~/Downloads or ~/uploads (use "
+                                     "files for paths with spaces). accept: the answer to a "
+                                     "prompt. locate: what to find on the screen, in words, "
+                                     "like the blue Sign in button."]]
+    files: NotRequired[Annotated[list[str], "upload: list of file paths in ~/Downloads or "
+                                            "~/uploads (supports spaces in filenames)."]]
     mode: NotRequired[Annotated[Literal["replace", "append"],
                                 "type: replace what the field holds (the default), or append "
                                 "at its end."]]
@@ -315,7 +318,14 @@ def steps_of(steps) -> list[dict]:
             sent["target"] = target_of(step["target"])
         elif do in NEEDS_TARGET:
             raise ToolRefused(f"Step {i}: {do} needs target, an id from the page like e14.")
-        if do in NEEDS_TEXT and not text:
+        if do == "upload":
+            files_arg = step.get("files")
+            if isinstance(files_arg, list) and files_arg and all(
+                    isinstance(x, str) and x.strip() for x in files_arg):
+                sent["files"] = [x.strip() for x in files_arg]
+            elif not text:
+                raise ToolRefused(f"Step {i}: upload needs files (a list of paths) or text.")
+        elif do in NEEDS_TEXT and not text:
             raise ToolRefused(f"Step {i}: {do} needs text.")
         if do == "type" and step.get("mode") in ("replace", "append"):
             sent["mode"] = step["mode"]

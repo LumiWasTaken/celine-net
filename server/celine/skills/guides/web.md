@@ -42,7 +42,9 @@ How:
 
 To hand {{username}} a file you found on the web (a picture, a PDF, a zip), use
 web__read_page(url="...", save=true): the file itself is attached to this conversation
-and {{username}} sees it under your call. It is not read as text.
+and {{username}} sees it under your call. It is not read as text, and it is for
+{{username}} only (not saved into your shellbox or given a short id; to crop, process, or
+set a web image as your portrait, download it into ~/Downloads in your shellbox instead).
 
 web__read_page fetches any URL itself and does not need web__search: it works while
 search is down. Your browser searches with its own engine. When search is down or flaky,

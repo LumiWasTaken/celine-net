@@ -133,7 +133,7 @@ class Skills:
         self,
         ctx: ToolContext,
         names: Annotated[list[str], "Skill names from the skill index, such as web, or "
-                                    "tool names, such as web__fetch."],
+                                    "tool names, such as web__read_page."],
     ) -> ToolResult:
         """Load skills or tools, several at once: the parameters of the tools named, or
         of every tool of a skill named, with that skill's own instructions. Call the

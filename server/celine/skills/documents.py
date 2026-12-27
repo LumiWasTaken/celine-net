@@ -48,8 +48,13 @@ def _seg_line(kid: str, s: dict, width: int | None = None) -> str:
     return f"[{kid}:{s['id']}] {t}{who}{text}"
 
 
-def _sid(ref: str | None) -> int | None:
-    s = str(ref or "").rsplit(":", 1)[-1].strip()
+def _sid(ref: str | None, kid: str = "documents") -> int | None:
+    s = str(ref or "").strip().strip("[]")
+    if ":" in s:
+        prefix, _, tail = s.partition(":")
+        if prefix != kid:
+            return None
+        s = tail.strip()
     return int(s) if s.isdigit() else None
 
 
@@ -289,10 +294,11 @@ class UserDocuments:
             return ToolResult(content=str(e), is_error=True)
         anchor = end = None
         if ref:
-            sid = _sid(ref)
+            sid = _sid(ref, k.id)
             if sid is None:
-                return ToolResult(content=f"{ref!r} is not a passage reference like "
-                                          f"{k.id}:812.", is_error=True)
+                return ToolResult(content=f"{ref!r} is not a document passage reference like "
+                                          f"{k.id}:812 (for chat messages, use chat_archive).",
+                                  is_error=True)
             got = await anyio.to_thread.run_sync(k.resolve_segments, [sid])
             if not got:
                 return ToolResult(content=f"{ref} does not exist. The document may have "
@@ -300,7 +306,7 @@ class UserDocuments:
             anchor = got[sid]
             iid = anchor["item"]["id"]
             if to:
-                tid = _sid(to)
+                tid = _sid(to, k.id)
                 got = await anyio.to_thread.run_sync(k.resolve_segments, [tid]) \
                     if tid is not None else {}
                 if not got or got[tid]["item"]["id"] != iid:

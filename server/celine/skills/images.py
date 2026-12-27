@@ -31,7 +31,8 @@ class Item(TypedDict, total=False):
     prompt: Required[Annotated[str, "What to draw, written for the preset (the guide "
                                     "shows how). With sources: what to change."]]
     sources: Annotated[list[str], "Up to 4 images to edit, in order (short ids like "
-                                  "f5ef648c, or portrait:<name>). Empty: a new image."]
+                                  "f5ef648c, or portrait:<your name> for your own portrait). "
+                                  "Empty: a new image."]
     preset: Annotated[str, "A preset id. Left out: the first preset for a new image or an "
                            "edit, or the one a model or LoRA you give belongs to."]
     negative: Annotated[str, "What to keep out of the image. Only a preset that reads "
@@ -203,7 +204,7 @@ class ImageGenerator:
         """The presets of the role, from their files, shown after the guide."""
         found = self._presets()
         out = ["The presets, in order. Without `preset`, an item takes the first one for "
-               "its task (a new image, or an edit with `source`)."]
+               "its task (a new image, or an edit with `sources`)."]
         for task in ("generate", "edit"):
             of_task = [p for p in found if p.task == task]
             out += [presets_mod.docs(p, n == 0) for n, p in enumerate(of_task)]
@@ -214,7 +215,7 @@ class ImageGenerator:
         self,
         ctx: ToolContext,
         items: Annotated[list[Item], "The images, in order: each a new image from its "
-                                     "prompt, or with source an edit."],
+                                     "prompt, or with `sources` an edit."],
         count: Annotated[int, "How many images of each item, each with its own seed. "
                               "Default 1."] = 1,
         wait: Annotated[bool, "True: your turn waits until the batch is done or the user "

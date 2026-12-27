@@ -329,7 +329,7 @@ def _json_type(ann: Any) -> dict[str, Any]:
         inner = [a for a in get_args(ann) if a is not type(None)]
         if len(inner) == 1:
             return _json_type(inner[0])
-        return {}                               # genuinely any
+        return {"anyOf": [_json_type(a) for a in inner]}
     if typing.is_typeddict(ann):
         props: dict[str, Any] = {}
         # Required[...] read from the hint too: under `from __future__ import

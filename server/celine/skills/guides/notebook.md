@@ -106,7 +106,7 @@ first blank line:
 
 - Do not store copies of what you found in the Messages archive. The Messages archive keeps it,
   and a copy gets stale. Keep what you concluded, and the references
-  (`[[whatsapp:48213]]`) with a few of your own words, so the messages can be fetched
+  (`[[whatsapp:msg:48213]]`) with a few of your own words, so the messages can be fetched
   again later where the Messages archive is on (chat_archive guide, "Saving references").
 - A password goes in the vault, never in a note: the note keeps its vault name, like
   `vault: example-shop`.
