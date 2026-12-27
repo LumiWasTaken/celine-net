@@ -241,9 +241,10 @@ async def test_the_legend_names_the_marks_the_code_writes(cfg):
     assert stamp == "[Thu 22 Oct 18:00]"
     iv = {"kind": "report", "from": "agent:x", "from_name": "scout", "id": 4, "data": {}}
     from celine.skills.meta import CALL_HEAD
-    for mark in ("<system-reminder>", mind.HEAD, compact.STUB_HEAD, "[cut: ",
+    for mark in ("<system-reminder>", compact.STUB_HEAD, "[cut: ",
                  "[the screen from ", CALL_HEAD, "[Result from "):
         assert mark.rstrip() in text, mark
+    assert mind.HEAD not in text and mind.HEAD in legend.legend(cfg, guarded=False, mind_on=True)
     assert header(iv, "Joe", None) == "[Result from scout (#4)]\n"
     assert "<outside>" not in text and "<outside>" in legend.legend(cfg, guarded=True)
     assert "Joe" in text and "—" not in text

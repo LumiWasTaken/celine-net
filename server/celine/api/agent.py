@@ -102,6 +102,9 @@ async def get_portrait(request: Request) -> FileResponse | Response:
 @router.get("/agent/mood")
 async def mood(request: Request) -> dict:
     """The agent's mood next to its name (skills/mind.py mind__set_status): {text, set_at}, null until
-    it set one; every change is the global event `mood`."""
+    it set one or while the `mind` feature is off; every change is the global event `mood`."""
+    from ..settings import features
     from ..skills.mind import get_mood
+    if not features.on(cfg_of(request), "mind"):
+        return {"mood": None}
     return {"mood": await get_mood(store_of(request))}

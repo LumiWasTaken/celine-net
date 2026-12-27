@@ -255,7 +255,7 @@ async def test_every_target_saves_through_its_settings_save(app):
         ("features", {"web": False}, lambda s: s.features["web"] is False),
         ("roles", {"chat": ["main/big", "lan/small"]},
          lambda s: s.roles["chat"]["chain"] == ["main/big", "lan/small"]),
-        ("tools", {"mind": "off"}, lambda s: s.tools == {"mind": "off"}),
+        ("tools", {"plan": "off"}, lambda s: s.tools == {"plan": "off"}),
         ("providers.lan", {"label": "The GPU box"},
          lambda s: s.providers["lan"]["label"] == "The GPU box"),
         ("services", {"shellbox": "http://box:8770"},

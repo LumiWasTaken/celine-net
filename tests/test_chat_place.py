@@ -39,6 +39,7 @@ async def c(store):
     app.state.services.store, app.state.services.cfg = store, load()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://t") as client:
+        client.cfg = app.state.services.cfg
         yield client
 
 
@@ -237,7 +238,11 @@ async def test_the_agent_sets_its_mood_and_it_is_stored_sent_and_served(c, store
     assert not (await skill.set_status(ctx, "feeling great")).is_error, "its words stand"
     feed.receive_nowait()
     assert not (await skill.set_status(ctx, " \U0001f319✨ " * 30)).is_error
+    assert (await c.get("/api/agent/mood")).json() == {"mood": None}, "mind is off by default"
+    c.cfg.settings.features["mind"] = True
     got = (await c.get("/api/agent/mood")).json()["mood"]
     assert got["text"] == " \U0001f319✨ " * 30 and got["set_at"]
     ev = feed.receive_nowait()
     assert ev["type"] == "mood" and ev["mood"] == got
+    c.cfg.settings.features["mind"] = False
+    assert (await c.get("/api/agent/mood")).json() == {"mood": None}

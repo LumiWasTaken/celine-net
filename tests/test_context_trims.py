@@ -113,13 +113,7 @@ async def test_the_mind_block_comes_whole_only_when_something_in_it_changed(
     assert "\ndown now: browser" in await agent.says("u7", "u6r", 30)
     agent.down = []
     assert _whole(await agent.says("u8", "u7r", 35))
-    # an unfreeze
-    async def unfrozen(store, cfg, tz):
-        return "unfrozen at 09:39"
-    monkeypatch.setattr(mind.awareness, "unfrozen_line", unfrozen)
-    assert "\nunfrozen at 09:39" in await agent.says("u9", "u8r", 40)
-    monkeypatch.undo()
-    assert _nothing(await agent.says("u10", "u9r", 45))
+    assert _nothing(await agent.says("u10", "u8r", 45))
     # another conversation has its own last block
     other = _Her(store, cfg, await conversations.create(store))
     other.model = "m2"

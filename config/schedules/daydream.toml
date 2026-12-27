@@ -1,12 +1,12 @@
 label = "Daydream"
-summary = "Thinks and tidies the notes every two hours while you are away."
+summary = "Thinks and tidies the notes every two hours while you are away. Turn on Mood and thoughts in Settings, Features first."
 cron = "0 10-23/2 * * *"
 after = []
 reviewer = ""
 turns = 8
 note = ""
 role = "chat"
-on = true
+on = false
 on_fail = "skip"
 idle_only = true
 daytime = true

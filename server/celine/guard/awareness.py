@@ -1,4 +1,4 @@
-"""What the agent knows about Bastet, as one line of its own mind (skills/mind.py), built
+"""What the agent knows about Bastet, as lines in its turn tail (turns/prompt.py), built
 by the server from the tables: never a guess, never how Bastet decides.
 
 - Frozen: since when, what for in plain words (bastet.plain), where (the
@@ -58,13 +58,21 @@ async def line(store, cfg, tz, conversation_id: str, at: str) -> str | None:
     return " ".join(got) or None
 
 
-TOLD = "unfreeze_told"          # kv: the last freeze its mind told it about
+TOLD = "unfreeze_told"          # kv: the last freeze the app told it about
 
 
 async def unfrozen_line(store, cfg, tz) -> str | None:
-    """The agent's own-mind line on its first turn after an unfreeze, once (skills/mind.py).
+    """The agent's line on its first turn after an unfreeze, once (turns/prompt.py).
     Bastet's freeze in the agent's words: the decision's plain what (bastet.plain), never the
     owner's sentence with its rule and evidence; their own freeze with their reason."""
+    def pending(c: sqlite3.Connection) -> bool:
+        r = c.execute("SELECT id FROM freezes WHERE unfrozen_at IS NOT NULL "
+                      "ORDER BY id DESC LIMIT 1").fetchone()
+        told = decisions.kv(c, TOLD)
+        return r is not None and not (told and int(told) >= r["id"])
+    if not await store.read(pending):
+        return None
+
     def fn(c: sqlite3.Connection) -> tuple[dict, sqlite3.Row | None] | None:
         r = c.execute("SELECT * FROM freezes WHERE unfrozen_at IS NOT NULL "
                       "ORDER BY id DESC LIMIT 1").fetchone()

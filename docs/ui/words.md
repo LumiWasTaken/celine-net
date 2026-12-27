@@ -171,7 +171,7 @@ block at the end of this file lists the words no UI string uses.
 | Features | the Settings page of what it has, one switch each; also the onboarding's step | Windows "Optional features", Discord "Features" |
 | Optional add-ons (not running) | the onboarding's Features fold for optional services whose containers are not running yet | Windows "Optional features", Firefox "Add-ons" |
 | Core, Built-in, Plugins | the three headings of Features (Settings and Setup): what it is made of (on, no switch), what ships with it, the plugins you add | VS Code, Obsidian "Built-in", "Plugins" |
-| Chat, Notebook, Mood and thoughts, Plan, Intercom, Past chats, Bugs, Skills | the Core rows of Features, each with its one line | plain; as their places and skills |
+| Chat, Notebook, Plan, Intercom, Past chats, Bugs, Skills | the Core rows of Features, each with its one line | plain; as their places and skills |
 | Next, Back, Skip | the onboarding's steps: on, back one, leave this one as it is | Apple setup, Android setup "Next", "Back", "Skip" |
 | Step 4 of 7 | where the onboarding is, with a bar | Shopify, Typeform "Step 2 of 5" |
 | Decision model, Second look model | Bastet's two models on the Guard Setup step and Settings, Guard: the one that decides (the Decision model role on Settings, Models), the one that looks again; each one's "?" is the server's help (guard/view.py PAGE_HELP) | First look and Second look in Events |
@@ -319,7 +319,7 @@ set, stop, check). The Where filter names the places: its name, Missions, Routin
 | Voice notes | its voice notes to you, spoken by the Read aloud model | WhatsApp, Telegram "voice message" for the same job |
 | Persona | its description of itself | as above |
 | Settings | it reads every setting and proposes changes you approve | the Settings place |
-| Mood and thoughts, Mood, Status, Thoughts | its mood, the emojis by its name (Set the status), the thoughts it writes down | Slack "Set a status"; Daylio "Mood" |
+| Mood and thoughts, Mood, Status, Thoughts | its mood, the emojis by its name (Set the status), the thoughts it writes down; Mood and thoughts is also the feature's name in Features | Slack "Set a status"; Daylio "Mood" |
 | Sub-agents | the helpers it gives instructions to; also the side panel's tab with every sub-agent of the chain, each under the one that started it | Claude Code "Sub-agents" |
 | Sub-agent, Mission, Folder, Step, Model, Provider; Instructions, Task, Messages | the facts of a request to use a cloud model the agent picked itself (the sub-agent, mission, coding folder or plan step, then the model and the provider by their labels), and Details: the whole text it gets | OpenRouter, Anthropic: cloud providers; Claude Code "Sub-agents" |
 | Discord, WhatsApp | read live from your accounts | their own names |

@@ -444,7 +444,7 @@ export function Celine({ active, status, sidebarOpen, onSidebar }: {
                      lead: <AgentFace who={who} size="sm" speaking={convo.running} />,
                      title:
                        <span className="chat-who">
-                         {name}<MoodText mood={mood} />
+                         {name}<MoodText mood={status?.features.mind !== false ? mood : null} />
                          {renaming === current?.id ? (
                            <InlineEdit value={conversationTitle} label="Rename chat" onCancel={() => setRenaming(null)}
                                        onSave={t => { setRenaming(null); if (t && t !== conversationTitle) rename(current.id, t) }} />
@@ -511,7 +511,7 @@ export function Celine({ active, status, sidebarOpen, onSidebar }: {
             </div>
           ) : (
             <div className="chat-scroll chat-scroll--empty">
-              <Greeting who={who} name={name} mood={mood} />
+              <Greeting who={who} name={name} mood={status?.features.mind !== false ? mood : null} />
               <FirstRun />
             </div>
           )}

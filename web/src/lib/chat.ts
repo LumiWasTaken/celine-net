@@ -58,9 +58,10 @@ export const moodApi = {
   get: () => request<{ mood: Mood | null }>('/agent/mood'),
 }
 
-/** its mood as it set it last: fetched once, then each `mood` event */
+/** its mood as it set it last: fetched once, then each `mood` or `settings.changed` event */
 export function useMood(): Mood | null {
-  const res = useResource(() => moodApi.get().then(r => r.mood), [], { onReconnect: true })
+  const res = useResource(() => moodApi.get().then(r => r.mood), [],
+                          { events: ev => ev.type === 'settings.changed', onReconnect: true })
   useServerEvents(ev => { if (ev.type === 'mood') res.set((ev.mood as Mood | null) ?? null) })
   return res.data ?? null
 }

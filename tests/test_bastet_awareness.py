@@ -61,3 +61,35 @@ async def test_the_agents_thread_with_bastet_and_nothing_when_off(store):
                                 "2026-10-24T15:00:00.000+00:00") is None   # a day later
     cfg.settings.features = {**(cfg.settings.features or {}), "guard": False}
     assert await awareness.line(store, cfg, timezone.utc, cid, LATER) is None
+
+
+async def test_bastet_awareness_reaches_the_turn_tail_while_mind_is_off(store, monkeypatch):
+    from celine import clock
+    from celine.core.services import Services
+    from celine.settings import features
+    from celine.skills import build as build_skills
+    from celine.turns import loads, prompt
+
+    cfg = _guarded()
+    cfg.timezone = "UTC"
+    assert not features.on(cfg, "mind")
+    app = Services(cfg=cfg, store=store)
+    reg = build_skills(app)
+    assert "mind" not in reg.skills
+
+    cid = await conversations.create(store)
+    await _setup(store, cid)
+    monkeypatch.setattr(clock, "now", lambda: LATER)
+    carried = await loads.select(store, cfg, reg, cid, None)
+    tail = await prompt.tail_text(store, cfg, reg, None, cid, carried)
+    assert "Bastet froze you at 14:00:" in tail and '"Trip planning"' in tail
+
+    await store.write(lambda c: (
+        c.execute("UPDATE freezes SET unfrozen_at=?, unfrozen_by='user' WHERE conversation_id=?",
+                  (LATER, cid)),
+        c.execute("DELETE FROM kv WHERE k='frozen'"),
+    ))
+    tail_after = await prompt.tail_text(store, cfg, reg, None, cid, carried)
+    assert "Bastet froze you at 14:00:" in tail_after and "User unfroze you at 15:00." in tail_after
+    tail_again = await prompt.tail_text(store, cfg, reg, None, cid, carried)
+    assert "unfroze you" not in tail_again, "unfreeze is told once"

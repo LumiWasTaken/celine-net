@@ -10,6 +10,7 @@ import anyio
 
 from .. import clock, devices, guard, prompts
 from ..plans import flow as plan_flow
+from ..settings import features
 from ..skills import CORE, SCHEMA_FIRST, ToolContext
 from ..skills.gating import down_sentence, is_enabled, overrides_for
 from . import legend, loads
@@ -183,16 +184,21 @@ async def tail_parts(store, cfg, registry, backend, cid: str, carried,
     now and changes from turn to turn, stored once on the user message the turn answers
     (turns/message_context.py put_tail) so it never moves. `date`: today. `text`: the
     time now, the model it runs on when that is not the first, where else it works, its
-    own jobs still running, its plan, and the skills it cannot use now.
+    own jobs still running, an unfreeze or Bastet's state, its plan, and the skills it
+    cannot use now.
     `skill:<name>`: a core skill's live state (`tail_part`: the intercom's thread and
     announcements, a mission's status, a sub-agent's report room). A request sends a
     SENT_ONCE part where it differs from the tail before in view (turns/context.py), and
     the system prompt stays as it is."""
     from ..conversations import here
+    from ..guard import awareness
     from ..jobs import store as job_rows
+    tz = clock.zone(cfg)
     parts = [clock.now_line(cfg), await fallback_line(store, backend, cid),
              await store.read(lambda c: here.busy(c, cid)),
-             await store.read(lambda c: job_rows.running(c, cid, clock.zone(cfg)))]
+             await store.read(lambda c: job_rows.running(c, cid, tz)),
+             await awareness.unfrozen_line(store, cfg, tz),
+             await awareness.line(store, cfg, tz, cid, clock.now())]
     plan = plan_flow.block(await plan_flow.current(store, cid))
     parts.append(cfg.substitute(plan) if plan else None)
     skills: list[tuple[str, str]] = []
@@ -295,7 +301,8 @@ async def system_blocks(cfg, registry, store, cid, tid, carried, role: str | Non
     # its pronouns, from its row, right under who it is
     parts.append(("persona", cfg.substitute(prompts.text(__file__, "pronouns.md")).strip()))
     # what the app's marks in its context mean (turns/legend.py), right under who it is
-    parts.append(("persona", legend.legend(cfg, guard.enabled(cfg, cid))))
+    parts.append(("persona", legend.legend(cfg, guard.enabled(cfg, cid),
+                                           mind_on=features.on(cfg, "mind"))))
     if cfg.r("ask_before_setup"):
         parts.append(("persona", cfg.substitute(prompts.text(__file__, "ask_before_setup.md"))))
     line = await _chat_line(store, cid)
@@ -305,6 +312,7 @@ async def system_blocks(cfg, registry, store, cid, tid, carried, role: str | Non
     where = await store.read(lambda c: here.where(c, cid, role))
     if where:
         parts.append(("talk", cfg.substitute(where)))
+    parts.append(("talk", prompts.fill(cfg, __file__, "places.md").strip()))
     parts.append(("talk", devices.about(cfg) or ""))
     if agent is not None:
         parts.append(("talk", cfg.substitute(agent.talk_text)))
@@ -337,7 +345,8 @@ async def agent_blocks(cfg, registry, store, ctx, carried, role, cli: bool
     parts.append(("talk", cfg.substitute(where) if where else ""))
     parts.append(("talk", devices.about(cfg) or ""))
     if not cli:
-        parts.append(("persona", legend.legend(cfg, guard.enabled(cfg, cid))))
+        parts.append(("persona", legend.legend(cfg, guard.enabled(cfg, cid),
+                                               mind_on=features.on(cfg, "mind"))))
         if registry:
             parts.append(("tools", registry.index(cfg, carried)))
     return [(name, text) for name, text in parts if text]

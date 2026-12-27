@@ -494,12 +494,12 @@ once does not ride along in every later request); `notebook__*` calls stay whole
 reaches the model with its tool's name (`backends/openai.wire_messages`; Ollama
 `tool_name`; Anthropic ties `tool_result` to `tool_use` by id).
 
-The agent's own-mind block at the end of a new user message, first line `[your mind]`
-(`skills/mind.py`, stored once in `message_context`): its mood, the gap since the last
-talk, a new model, what is down and an unfreeze. There is no block unless its state
-differs from the last whole block on this branch, none is in its view (a compaction
-lies between), the last message here is over an hour old, or
-an unfreeze; then it goes whole.
+While the `mind` feature is on, the agent's own-mind block at the end of a new user
+message, first line `[your mind]` (`skills/mind.py`, stored once in `message_context`):
+its mood, its status and when it was set, the gap since the last talk, a new model and
+what is down. There is no block unless its state differs from the last whole block on
+this branch, none is in its view (a compaction lies between), or the last message here
+is over an hour old; then it goes whole.
 
 What the build decides is kept per conversation: the aging mark (`context_state`:
 `aged_through`, `turns`) and the summaries (`compactions`).
@@ -510,11 +510,12 @@ Every user-role message goes on the wire with its time first: the line `[Fri 2 O
 (shell__run) ended]`, nothing for the user's own message), then the content.
 
 **One mark for what the app adds.** Everything the app puts into what it reads is a line
-in square brackets: the send time, the intercom headers, `[your mind]`,
+in square brackets: the send time, the intercom headers, `[your mind]` while Mood and
+thoughts is on,
 shortened and cut results (`[earlier result, shortened to save room]`,
 `[cut: ...]`) and a screen. The one exception is
 outside text inside `<outside>` tags while Bastet is on. The legend under its persona
-(`turns/legend.py`) names each mark; `tests/test_self.py` checks it names the marks the
+(`turns/legend.py`) names each mark that is on; `tests/test_self.py` checks it names the marks the
 code writes. The stored row stays bare. The agent's clock is the newest message's line, and
 today's date ends its system prompt (`clock.today`).
 
@@ -712,7 +713,7 @@ through the same Router (below) but do not queue here.
 ### The work queue
 
 Background model jobs that nobody waits on are rows of `work` (`work.py`): `title`,
-`appraisal` (its mood after a chat turn, `skills/mind.py`), `documents.describe` and
+`appraisal` (its mood after a chat turn while `mind` is on, `skills/mind.py`), `documents.describe` and
 `bastet.answer` (Bastet's reply on the Intercom, `guard/talk.py`, on the guard role).
 Image captions and the topic search index keep their own schedulers.
 
@@ -1833,7 +1834,7 @@ is in docs/DEPLOY.md.
 | `GET /conversations?limit=&cursor=&archived=&trashed=&place=` | a page: running first (a live turn in it or a sub-agent of it; a queued turn while it is frozen does not count, and its row has no `state`), then pinned, then by `updated_at` |
 | `POST /conversations/{id}/branch` | Branch from here: `{message_id}` -> `{id, title}`, a new chat of the same settings with every message of the path up to and including that one |
 | `GET /conversations/{id}/export` | Export: the path as a Markdown download |
-| `GET /agent/mood` | its mood next to its name: `{mood: {text, set_at} | null}`; it sets it with `mind__set_status(text)` |
+| `GET /agent/mood` | its mood next to its name: `{mood: {text, set_at} | null}`, null while `mind` is off; it sets it with `mind__set_status(text)` |
 | `PATCH /conversations/{id}` | `{title?, pinned?}`; any other key is a 400 (the kind is fixed at creation) |
 | `POST /conversations/{id}/archive`, `POST /conversations/{id}/unarchive` | the conversation and its sub-agents leave the list (or come back), nothing is removed and its search still finds it; `{archived_at}` |
 | `POST /bulk-actions` | one action on many |

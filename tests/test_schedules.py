@@ -1040,6 +1040,7 @@ async def test_a_note_the_agent_wrote_then_went_on_past_is_the_result_and_the_ru
     run's quiet reason saying the note may miss it, a read or mood call leaves none."""
     from celine.skills.notebook import unstamped
     from celine.turns import store as turns
+    cfg.settings.features["mind"] = True
     clock = Clock(datetime(2026, 10, 10, 4, tzinfo=UTC))
     monkeypatch.setattr(turns, "now", lambda: iso(clock.at))
     draft = "# Self-review\n\nDiagnosis: the mail."

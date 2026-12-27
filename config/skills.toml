@@ -16,7 +16,8 @@ enabled = true
 
 [mind]
 enabled = true
-# The agent's mind (skills/mind.py): its own block (the time, its mood), its thoughts.
+# The agent's mind (skills/mind.py, owned by the Mood and thoughts feature): its own
+# block (its mood, its status), its thoughts.
 
 [shell]
 enabled = true

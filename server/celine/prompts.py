@@ -44,6 +44,7 @@ APP: dict[str, tuple[str, str]] = {
                                            "background."),
     "turns.fallback": ("Fallback model", "Tells {{name}} that a fallback model answers "
                                          "instead of the first one."),
+    "turns.places": ("Places in the app", "The places of the app, as you see them."),
     "kb.describe": ("Document descriptions", "Describes a document in a few sentences, so Search "
                                       "finds it."),
     "kb.describe_part": ("Document parts", "Describes one part of a long document."),
@@ -77,7 +78,8 @@ APP: dict[str, tuple[str, str]] = {
                             "line is its last."),
     "skills.mind_appraisal": ("Mood", "Reads one exchange and names how it made {{name}} "
                                       "feel."),
-    "skills.mind_places": ("Places in the app", "The places of the app, as you see them."),
+    "skills.mind_places": ("Status", "Tells {{name}} about the status next to {{name}}'s "
+                                     "name and when to set it."),
     "skills.writer": ("Writing", "Drafts a post or a message in {{name}}'s own voice."),
     "skills.writer_ask": ("Writing instructions", "Asks the Writing model for one post, "
                                                   "comment or message from its instructions."),

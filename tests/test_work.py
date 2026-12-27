@@ -334,7 +334,9 @@ async def test_the_agents_appraisal_is_a_work_item_and_a_stale_one_makes_no_call
     cid = await _exchange(store, 1)
     now = [T0]
     pool = work.Pool(store, clock=lambda: now[0])
-    app = SimpleNamespace(store=store, cfg=load(), llm=None,
+    cfg = load()
+    cfg.settings.features["mind"] = True
+    app = SimpleNamespace(store=store, cfg=cfg, llm=None,
                           dispatcher=SimpleNamespace(work=pool))
     pool.handle("appraisal", (), lambda p: mind._appraise_item(app, p))
     asked = []

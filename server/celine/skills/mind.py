@@ -6,8 +6,7 @@
   sent and the tail says now (clock.now_line). The block only when something in it
   changed since the last whole block on this branch that it still sees (its report's
   `state` in `message_context`, so it holds across a restart; a compaction in between
-  makes the next one whole), after a pause here or with an
-  unfreeze; else nothing. Its first line is HEAD, as the legend at the top
+  makes the next one whole) or after a pause here; else nothing. Its first line is HEAD, as the legend at the top
   of its prompt names it (turns/legend.py). Only in its chats, missions and background
   jobs.
 - The agent's mood: the `moods` rows (append-only), each a word of PAD with a strength;
@@ -39,7 +38,6 @@ from . import ToolContext, ToolResult, guide, tool, described
 from .places import offered
 from ..clock import zone
 from ..core.event_types import MOOD
-from ..guard import awareness
 
 log = logging.getLogger("celine.skills.mind")
 
@@ -229,11 +227,16 @@ async def get_mood(store) -> dict | None:
 
 def start(app) -> None:
     """At startup: the appraisal after a chat turn (app.dispatcher.on_end), a work item
-    (work.py, `appraisal`)."""
-    if "mind" in app.registry.skills:
-        app.dispatcher.on_end(lambda cid, turn_id: _ended(app, cid, turn_id))
-        app.dispatcher.on_end(lambda cid, _turn: clear_after(app.store, cid))
-        app.dispatcher.work.handle("appraisal", ("small",), lambda p: _appraise_item(app, p))
+    (work.py, `appraisal`), while the `mind` feature is on."""
+    from ..settings import features
+
+    async def clear(cid: str, _turn: str | None) -> None:
+        if features.on(app.cfg, "mind"):
+            await clear_after(app.store, cid)
+
+    app.dispatcher.on_end(lambda cid, turn_id: _ended(app, cid, turn_id))
+    app.dispatcher.on_end(clear)
+    app.dispatcher.work.handle("appraisal", ("small",), lambda p: _appraise_item(app, p))
 
 
 def _ago(seconds: float) -> str:
@@ -297,8 +300,7 @@ class Mind:
         self.app = None
 
     async def prompt_fragment(self, ctx: ToolContext) -> str:
-        """The places in its app, as the user sees them, and its status next to its name
-        (skills/mind_places.md)."""
+        """Its status next to its name and when to set it (skills/mind_places.md)."""
         return prompts.fill(self.cfg, __file__, "mind_places.md")
 
     async def message_context(self, ctx: ToolContext, message: dict):
@@ -310,7 +312,7 @@ class Mind:
                                               message["id"], at))
         if not f["exists"] or not offered("mind", f["place"]):
             return None
-        tz, now_ = zone(cfg), _at(at)
+        now_ = _at(at)
         lines = [HEAD]
         mood = await _mood_now(store, cfg, now_)
         if mood:
@@ -335,17 +337,12 @@ class Mind:
             lines.append(f"model now: {model}")
         if down := self._down(f["place"]):
             lines.append(f"down now: {', '.join(down)}")
-        if unfrozen := await awareness.unfrozen_line(store, cfg, tz):
-            lines.append(unfrozen)
-        if bastet := await awareness.line(store, cfg, tz, ctx.conversation_id, at):
-            lines.append(bastet)
         # the block only when something in it changed since the last whole one it sees
         # (a pause here is always news); else nothing, the report alone
         state = {"mood": mood, "gap": _gap_bucket(anywhere_h), "model": model,
-                 "down": down, "bastet": bastet,
+                 "down": down,
                  "status": [shown["text"] if shown else None, _gap_bucket(status_h)]}
-        full = state != f["last"] or bool(unfrozen) or (
-            here_h is not None and here_h > GAP_HERE_H)
+        full = state != f["last"] or (here_h is not None and here_h > GAP_HERE_H)
         if not full:
             return "", {"mood": None, "gap": None}
         report = {"mood": mood or None, "gap": "; ".join(gap) or None, "state": state}
@@ -476,14 +473,22 @@ def parse_appraisal(text: str | None) -> dict | None:
 
 
 async def _mind_enabled(app, cid: str) -> bool:
-    """Whether any tool of `mind` is on in `cid` (per-chat overrides and Settings)."""
+    """Whether `mind` is on in `cid` (the feature, per-chat overrides and Settings)."""
+    from ..settings import features
     from .gating import is_enabled, overrides_for
+    cfg = getattr(app, "cfg", None)
+    if cfg is not None and not features.on(cfg, "mind"):
+        return False
     reg = getattr(app, "registry", None)
-    mine = (reg.by_skill().get("mind") if reg is not None else None) or []
-    if not mine or getattr(app, "cfg", None) is None:
+    if reg is None:
+        return True
+    if "mind" not in reg.skills:
+        return False
+    mine = reg.by_skill().get("mind") or []
+    if not mine or cfg is None:
         return True
     overrides = await overrides_for(app.store, cid)
-    return any(is_enabled(s, overrides, app.cfg) for s in mine)
+    return any(is_enabled(s, overrides, cfg) for s in mine)
 
 
 async def appraise(app, cid: str, tid: str, backend=None) -> dict | None:

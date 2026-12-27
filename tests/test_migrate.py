@@ -25,7 +25,7 @@ EXPECTED_TABLES = {
 LOG_TABLES = {"events", "global_events", "raw_responses", "requests", "terminal_commands"}
 NOTEBOOK_TABLES = {"notebook_index", "notebook_fts", "notebook_meta",
                    "notebook_semantic_state", "notebook_sections", "notebook_vecs"}
-LATEST = 40
+LATEST = 41
 
 
 def _version(db) -> int:
@@ -481,11 +481,17 @@ def test_the_agents_stored_persona_gets_the_lines_the_shipped_one_has():
         "m0017", MIGRATIONS_DIR / "0017_persona_lines.py")
     step = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(step)
-    shipped = (BASE / "persona.md").read_text()
-    old = shipped.replace(step.ADDED, "").rstrip() + step.DUPLICATE + "\n\n" + \
+    spec19 = importlib.util.spec_from_file_location(
+        "m0019", MIGRATIONS_DIR / "0019_persona_training_line.py")
+    step19 = importlib.util.module_from_spec(spec19)
+    spec19.loader.exec_module(step19)
+    shipped_0017 = (BASE / "persona.md").read_text().replace(
+        step19.ADDED, step19.STATUS + step19.ADDED)
+    expected = base_persona().replace(step19.ADDED, step19.STATUS + step19.ADDED)
+    old = shipped_0017.replace(step.ADDED, "").rstrip() + step.DUPLICATE + "\n\n" + \
         (BASE / "owner.md").read_text()
-    assert step.changed(old) == base_persona()
-    assert step.changed(base_persona()) == base_persona(), "run again, it writes nothing"
+    assert step.changed(old) == expected
+    assert step.changed(expected) == expected, "run again, it writes nothing"
 
 
 def test_the_agents_stored_persona_gets_the_training_line_once():
@@ -496,9 +502,10 @@ def test_the_agents_stored_persona_gets_the_training_line_once():
         "m0019", MIGRATIONS_DIR / "0019_persona_training_line.py")
     step = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(step)
-    old = base_persona().replace(step.ADDED, "")
-    assert step.changed(old) == base_persona()
-    assert step.changed(base_persona()) == base_persona(), "run again, it writes nothing"
+    expected = base_persona().replace(step.ADDED, step.STATUS + step.ADDED)
+    old = expected.replace(step.ADDED, "")
+    assert step.changed(old) == expected
+    assert step.changed(expected) == expected, "run again, it writes nothing"
     assert step.changed("my own persona") == "my own persona"
 
 
@@ -1085,3 +1092,94 @@ def test_0040_tool_pulled_notebook_migrates_state_and_is_idempotent(tmp_path, mo
     assert c.execute("SELECT count(*) FROM text_versions").fetchone()[0] == v_count_before
     c.close()
     assert shipped("schedules.note").strip()
+
+
+def test_0041_mind_feature_migrates_persona_onboarded_features_and_daydream(
+        tmp_path, monkeypatch):
+    import importlib.util
+    import tomllib
+
+    from celine.agent import base_persona
+
+    spec = importlib.util.spec_from_file_location(
+        "m0041", MIGRATIONS_DIR / "0041_mind_feature.py")
+    step = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(step)
+
+    # 1. Existing onboarded install: done = true without mind gets mind = true,
+    # daydream.toml stays on = true, and agent.persona loses mind__set_status.
+    onboarded_dir = tmp_path / "onboarded"
+    onboarded_dir.mkdir()
+    d = _prior_migrations(onboarded_dir, monkeypatch, "0041")
+    db = onboarded_dir / "var" / "celine.db"
+    db.parent.mkdir(parents=True)
+    assert migrate_all(db) == 40
+
+    training = (
+        "- What you know about models, tools and their versions stops at your training. "
+        "When you are not sure what is current, look it up on the web first.\n"
+    )
+    old_persona = base_persona().replace(training, step.STATUS_LINE + training)
+    assert step.changed_persona(old_persona) == base_persona()
+    assert step.changed_persona(base_persona()) == base_persona()
+    assert step.changed_persona("Custom persona.") == "Custom persona."
+
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO agent(id, name, pronouns, color, persona, talk, updated_at) "
+              "VALUES(1, 'Celine', 'she', 'rose', ?, NULL, 'x')", (old_persona,))
+    c.commit()
+    c.close()
+
+    settings = db.parent / "settings"
+    (settings / "schedules").mkdir(parents=True)
+    features_toml = settings / "features.toml"
+    features_toml.write_text("done = true\nweb = false\n")
+    daydream_toml = settings / "schedules" / "daydream.toml"
+    daydream_toml.write_text(
+        'label = "Daydream"\n'
+        'summary = "Thinks and tidies the notes every two hours while you are away."\n'
+        'cron = "0 10-23/2 * * *"\n'
+        'on = true\n'
+        'on_fail = "skip"\n'
+        'prompt = "Write your thoughts with mind__think as they come."\n'
+    )
+
+    shutil.copy(MIGRATIONS_DIR / "0041_mind_feature.py", d)
+    assert migrate_all(db) == 41
+
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT persona FROM agent WHERE id = 1").fetchone() == (base_persona(),)
+    assert c.execute("SELECT of FROM text_versions").fetchall() == [("agent:persona",), ("agent:persona",)]
+    v_count = c.execute("SELECT count(*) FROM text_versions").fetchone()[0]
+    c.close()
+
+    assert tomllib.loads(features_toml.read_text()) == {"done": True, "web": False, "mind": True}
+    assert tomllib.loads(daydream_toml.read_text())["on"] is True, "onboarded install keeps Daydream on"
+
+    mtimes = {p: p.stat().st_mtime_ns for p in (features_toml, daydream_toml)}
+    conn = sqlite3.connect(db, isolation_level=None)
+    step.up(conn, db)
+    conn.close()
+    assert {p: p.stat().st_mtime_ns for p in (features_toml, daydream_toml)} == mtimes
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT count(*) FROM text_versions").fetchone()[0] == v_count
+    c.close()
+
+    # 2. Un-onboarded dir (features.toml without done = true): daydream.toml turns off
+    # and updates its summary; second run writes nothing.
+    fresh_var = tmp_path / "unonboarded"
+    (fresh_var / "settings" / "schedules").mkdir(parents=True)
+    fresh_features = fresh_var / "settings" / "features.toml"
+    fresh_features.write_text("shares = true\n")
+    fresh_daydream = fresh_var / "settings" / "schedules" / "daydream.toml"
+    fresh_daydream.write_text(daydream_toml.read_text())
+
+    step.up(None, fresh_var / "celine.db")
+    assert tomllib.loads(fresh_features.read_text()) == {"shares": True}
+    parsed_daydream = tomllib.loads(fresh_daydream.read_text())
+    assert parsed_daydream["on"] is False
+    assert parsed_daydream["summary"] == step.DAYDREAM_SUMMARY
+
+    before = fresh_daydream.stat().st_mtime_ns
+    step.up(None, fresh_var / "celine.db")
+    assert fresh_daydream.stat().st_mtime_ns == before

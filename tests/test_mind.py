@@ -88,6 +88,7 @@ async def test_mind_switched_off_here_skips_block_and_appraisal(store):
     from celine.backends.llm import LLM
     from celine.skills.gating import set_override
     cfg = load()
+    cfg.settings.features["mind"] = True
     skill = mind.Mind(cfg)
     reg = Registry(cfg)
     reg.add(skill)
@@ -159,6 +160,7 @@ async def _chat_turn(store, cid, *, feel=False):
 async def test_the_appraisal_after_a_chat_turn_sets_its_mood(store):
     from celine.backends.llm import LLM
     cfg = load()
+    cfg.settings.features["mind"] = True
     cid = await conversations.create(store)
     await _chat_turn(store, cid)
     answer = FakeBackend([TextDelta('{"emotion": "annoyed", "strength": 0.6, '
@@ -184,6 +186,7 @@ async def test_the_appraisal_after_a_chat_turn_sets_its_mood(store):
 async def test_the_agents_own_feeling_wins_over_the_appraisal(store):
     from celine.backends.llm import LLM
     cfg = load()
+    cfg.settings.features["mind"] = True
     cid = await conversations.create(store)
     await _chat_turn(store, cid, feel=True)
     answer = FakeBackend([TextDelta('{"emotion": "happy", "strength": 1}'), Done(reason="stop")])
@@ -269,3 +272,50 @@ async def test_a_status_set_in_a_running_run_stays_through_its_turns_until_it_en
     await store.write(lambda c: runs._set(c, store, cfg, "r2", state="stopped",
                                           finished_at=at))
     assert await mind.get_mood(store) is None
+
+
+async def test_mind_feature_off_skips_appraisal_and_hot_enabling_starts_it(store):
+    from datetime import date
+    from celine import work
+    from celine.backends.llm import LLM
+    from celine.schedules import NONE, variables
+    from celine.settings import features
+    from celine.skills import build as build_skills
+
+    cfg = load()
+    assert not features.on(cfg, "mind")
+    pool = work.Pool(store, clock=lambda: T0)
+    hooks: list = []
+    answer = FakeBackend([TextDelta('{"emotion": "curious", "strength": 0.7, '
+                                    '"why": "new idea"}'), Done(reason="stop")])
+    dispatcher = SimpleNamespace(on_end=hooks.append, work=pool,
+                                 backend_factory=lambda: answer)
+    app = SimpleNamespace(store=store, cfg=cfg, llm=LLM(cfg), registry=None,
+                          dispatcher=dispatcher, kbs=None)
+    app.registry = build_skills(app)
+    assert "mind" not in app.registry.skills
+    mind.start(app)
+    assert "appraisal" in pool.handlers and len(hooks) == 2
+
+    cid = await conversations.create(store)
+    await _chat_turn(store, cid)
+    await mind.feel(store, "happy", 0.8, "earlier", "agent")
+    assert await variables.extras(app, "Mood: {{mood}}", date(2026, 10, 16)) == {"mood": NONE}
+    for h in hooks:
+        await h(cid, "t1")
+    assert await work.claim(store, "w", ["appraisal"], now=T0) is None
+    assert await mind.appraise(app, cid, "t1", backend=answer) is None
+    assert answer.calls == []
+
+    # Hot-enabling Mood and thoughts without calling mind.start again runs appraisals.
+    cfg.settings.features["mind"] = True
+    app.registry = build_skills(app)
+    assert "mind" in app.registry.skills
+    got_vars = await variables.extras(app, "Mood: {{mood}}", date(2026, 10, 16))
+    assert got_vars["mood"].startswith("mood: ")
+    for h in hooks:
+        await h(cid, "t1")
+    item = await work.claim(store, "w", ["appraisal"], now=T0)
+    assert item is not None
+    assert await pool.run_one(item, "w") == "done"
+    assert len(answer.calls) == 1

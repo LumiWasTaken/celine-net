@@ -105,10 +105,10 @@ in `docker-compose.yml` under the `celine` service's `volumes`:
 ## Features
 
 Settings, Features (or `var/settings/features.toml`, `shellbox = false`). A feature that is
-not listed there is on, except Shares, Guard, Dictation, Read aloud and the plugins (such as
+not listed there is on, except Shares, Guard, Dictation, Read aloud, Vector Notebook, Mood and thoughts and the plugins (such as
 `<name>'s Mac`), which stay off until you turn them on (`shares = true`, `guard = true`,
-`speech_input = true`, `speech_output = true`, `mac = true`; a plugin whose `plugin.toml`
-says `start_on = true` starts on); switching Shares on asks first, with what a share's link gives whoever holds it. The Features
+`speech_input = true`, `speech_output = true`, `vector_notebook = true`, `mind = true`, `mac = true`; a plugin whose `plugin.toml`
+says `start_on = true` starts on); switching Shares or Vector Notebook on asks first. The Features
 step of Setup lists every feature by tier (Core, on with no switch; Built-in, what ships in the repo;
 Plugins, your plugins, [plugins.md](plugins.md); one that owns a place is a base module) and then gives a setup step
 to each feature switched on there that has a form or a connection (the Shellbox and `<name>'s Mac`
@@ -134,11 +134,13 @@ in `.env`.
 | `vault` | Vault | Logins from your Vaultwarden, which it types into websites in the browser for you. | a Vaultwarden in Settings, Vault | |
 | `guard` | Guard | Bastet, a second model that checks the agent's risky tool calls before they run. | a Decision model (its own role in Settings, Models) | |
 | `documents` | Documents | A folder of your documents, searched, read and cited. | nothing | |
+| `vector_notebook` | Vector Notebook | Finds its notes by meaning when searching the notebook. | an Embeddings model | |
 | `messages` | Messages | Your chat history in one archive, searched by word or by topic. | Discord or WhatsApp | |
 | `artifacts` | Pages | Pages it builds for you, like a chart, a table or a small app, with every version kept. | nothing | |
 | `routines` | Routines | Prompts that run on a schedule, like a morning summary or a nightly tidy of its notes. | nothing | |
 | `missions` | Missions | Long tasks it works on over days, with updates as it goes. | nothing | |
 | `sub_agents` | Sub-agents | It hands parts of a big task to sub-agents and collects their results. | nothing | |
+| `mind` | Mood and thoughts | How it feels, the status beside its name, and what it thinks between chats. | nothing | |
 | `mac` | `<name>'s Mac` | Its own Mac: its screen, a shell and its files, and a browser. A plugin (`plugins/mac/`). | the Mac set up with the command its form shows (`plugins/mac/README.md`) | |
 
 `COMPOSE_PROFILES=shellbox,browser,discord,whatsapp,web` starts every optional service these features need; add

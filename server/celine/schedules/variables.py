@@ -34,12 +34,13 @@ async def extras(app, text: str, night: date,
                  now: datetime | None = None) -> dict[str, str]:
     """The values of the variables `text` names, for a run of `night`."""
     from ..clock import zone
+    from ..settings import features
     now = now or datetime.now(timezone.utc)
     store, cfg = app.store, app.cfg
     out: dict[str, str] = {}
     if "{{mood}}" in text:
         from ..skills import mind
-        out["mood"] = mind.mood_line(app) or NONE
+        out["mood"] = (mind.mood_line(app) if features.on(cfg, "mind") else "") or NONE
     if "{{tool_failures}}" in text:
         out["tool_failures"] = await store.read(
             lambda c: tool_failures(c, night, zone(cfg)))

@@ -2,7 +2,7 @@
 Features). While no file is saved, what needs a service (`needs_service`: the boxes,
 ComfyUI, SearXNG, the connectors, email, the vault) is off and the rest on (`seed`);
 once saved, every feature is on until the file says otherwise, but one with `start_on`
-False (shares, guard), which is on only once the file says so. `done` is False until a
+False (shares, guard, vector_notebook, mind), which is on only once the file says so. `done` is False until a
 PUT says the onboarding finished (config status `setup`).
 
 Three tiers (TIERS): core, what the agent is made of, with no switch (CORE: the chat and each
@@ -92,7 +92,6 @@ TIERS = {"core": "Core", "base": "Built-in", "user": "Plugins"}
 CORE: tuple[tuple[str, str, str], ...] = (
     ("chat", "Chat", "Chats with {{name}}, with branches, files and images."),
     ("notebook", "Notebook", "{{name}}'s own notes, kept as files in a folder of its own."),
-    ("mind", "Mood and thoughts", "How {{name}} feels and what {{name}} thinks between chats."),
     ("plan", "Plan", "The steps of a bigger task, pinned at the top of its chat."),
     ("intercom", "Intercom", "Messages between you, {{name}}, missions and sub-agents, and reminders."),
     ("past_conversations", "Past chats", "Your earlier chats, searched by word."),
@@ -197,6 +196,10 @@ BASE: tuple[Feature, ...] = (
             "{{name}} hands parts of a big task to sub-agents and collects their results.",
             "Turn it off if your model server handles only one request at a time.",
             skills=("sub_agents",)),
+    Feature("mind", "Mood and thoughts", "",
+            "How {{name}} feels, the status beside {{name}}'s name, and what {{name}} thinks between chats.",
+            "Turn it off if {{name}} should have no mood, status or unspoken thoughts.",
+            skills=("mind",), start_on=False),
 )
 
 
