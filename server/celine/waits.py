@@ -126,7 +126,10 @@ async def items(services) -> list[dict]:
     `link` the page that answers it; a thread with `from` and `at` (its newest message),
     a mission as _missions says."""
     a = getattr(services, "approvals", None)
-    asks = [{"kind": "approval", "approval": card} for card in (a.view() if a else [])]
+    asks = [{"kind": "approval", "conversation": x.conversation or None,
+             "approval": x.card()} for x in a.waiting.values()] \
+        if a is not None and hasattr(a, "waiting") else \
+        [{"kind": "approval", "approval": card} for card in (a.view() if a else [])]
     rows = await services.store.read(lambda c: _missions(c) + _threads(c))
     missions = [r for r in rows if r["kind"] == "mission"]
     threads = [r for r in rows if r["kind"] == "thread"]

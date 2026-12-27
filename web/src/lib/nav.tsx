@@ -73,7 +73,7 @@ export type Route =
   | { section: 'artifact'; id: string }
   | { section: 'events'; tab?: 'guard' | 'background'; decision?: number }
   | { section: 'intercom'; thread?: number }
-  | { section: 'waiting'; thread?: number; mission?: string }
+  | { section: 'waiting'; thread?: number; mission?: string; approval?: string; login?: string }
   | { section: 'chats'; kb?: string; chat?: number; message?: number; resolve?: boolean }
   | ({ section: 'search' } & SearchFilters)
   | { section: 'documents'; item?: number; folder?: string }
@@ -160,6 +160,8 @@ function parse(pathname: string, search = ''): Parsed {
     case 'waiting':
       if (a === 'thread' && num(b)) return { route: { section: 'waiting', thread: num(b) } }
       if (a === 'mission' && b) return { route: { section: 'waiting', mission: b } }
+      if (a === 'approval' && b) return { route: { section: 'waiting', approval: b } }
+      if (a === 'login' && b) return { route: { section: 'waiting', login: b } }
       return { route: { section: 'waiting' }, redirect: !!a }
     case 'chats': {
       const chat = num(b), message = chat ? num(c) : undefined
@@ -246,7 +248,10 @@ export function format(r: Route): string {
     case 'intercom':
       return '/intercom' + (r.thread ? `/${r.thread}` : '')
     case 'waiting':
-      return '/waiting' + (r.thread ? `/thread/${r.thread}` : r.mission ? `/mission/${e(r.mission)}` : '')
+      return '/waiting' + (r.thread ? `/thread/${r.thread}`
+        : r.mission ? `/mission/${e(r.mission)}`
+        : r.approval ? `/approval/${e(r.approval)}`
+        : r.login ? `/login/${e(r.login)}` : '')
     case 'chats':
       if (r.resolve && r.kb && r.message) return `/m/${e(r.kb)}/${r.message}`
       return '/chats' + (r.kb ? `/${e(r.kb)}` : '') + (r.kb && r.chat ? `/${r.chat}` : '') +

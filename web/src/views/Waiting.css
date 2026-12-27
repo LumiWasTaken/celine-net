@@ -1,3 +1,60 @@
-/* Waiting for you: a request's card sits in the list's column; a mission's ask is a page */
-.waiting__card { padding: var(--s-1) var(--s-3); }
-.waiting-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+/* Waiting for you: split queue on the left, live conversation or thread on the right */
+.waiting-place {
+  --sidebar-w: clamp(20rem, 30vw, 25rem);
+}
+
+.waiting-side__bar {
+  flex: none;
+  padding: var(--s-1) var(--s-2) var(--s-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.waiting-side__bar::-webkit-scrollbar { display: none; }
+
+.waiting-side__note {
+  flex: none;
+  padding: var(--s-2) var(--s-2) 0;
+}
+
+.waiting-pane,
+.waiting-empty,
+.waiting-mobile {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.waiting-empty__body {
+  flex: 1;
+  display: grid;
+  place-items: center;
+  padding: var(--s-6) var(--gutter);
+}
+
+.waiting-chat {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.waiting-why {
+  flex: none;
+  max-height: 32vh;
+  overflow-y: auto;
+  margin: var(--s-2) var(--gutter) 0;
+  padding: var(--s-3) var(--s-4);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+}
+
+.waiting-ask-notice {
+  padding: var(--s-2) 0;
+}
+
+.waiting-login__text {
+  margin: 0;
+  color: var(--text-secondary);
+}

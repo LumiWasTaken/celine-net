@@ -59,7 +59,6 @@ export function Tree({ nodes, open, onOpen, selected, onSelect, menu, onMove, la
             : <span className="tree__arrow" />}
           {n.icon && <n.icon size={ICON.md} aria-hidden className="tree__icon" />}
           <span className="tree__label">{n.label}</span>
-          {n.count != null && <span className="tree__count">{n.count}</span>}
         </div>
         {isOpen && <div role="group">{draw(n.children!, depth + 1)}</div>}
       </div>

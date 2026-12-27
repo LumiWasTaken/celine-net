@@ -49,6 +49,7 @@ async def test_an_ask_a_mission_a_lost_login_and_a_thread_are_four_items(store):
     got = await waits.items(services)
     assert [i["kind"] for i in got] == ["approval", "mission", "login", "thread"]
     assert [i["group"] for i in got] == ["Approvals", "Missions", "Sources", "Intercom"]
+    assert got[0]["conversation"] == chat
     assert got[0]["approval"]["title"] == "Celine asks to change the Persona."
     assert got[0]["approval"]["where"] == "Chat Plans"
     assert {k: got[1][k] for k in ("title", "why", "text", "asked", "origin", "link",

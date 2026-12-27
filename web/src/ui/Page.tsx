@@ -12,7 +12,7 @@ import { reduced } from './motion'
 import { useEdgeFade } from './Bits'
 
 /* ── Section ── */
-export function Section({ id, title, help, count, search, action, more, children, className }: {
+export function Section({ id, title, help, search, action, more, children, className }: {
   /** the PageIndex target */
   id?: string
   title?: ReactNode
@@ -28,14 +28,13 @@ export function Section({ id, title, help, count, search, action, more, children
   children?: ReactNode
   className?: string
 }) {
-  const head = title != null || count != null || search || action || more
+  const head = title != null || search || action || more
   return (
     <section id={id} className={cx('ui-section', className)}>
       {head && (
         <div className="ui-section__head">
           {title != null && <h2 className="ui-section__title">{title}</h2>}
           {help && <Help text={help} label={typeof title === 'string' ? title : ''} />}
-          {count != null && <span className="ui-section__count">{count}</span>}
           {search && (
             <SearchField value={search.value} onChange={search.onChange} placeholder={search.placeholder ?? 'Search'}
                          label={search.label} loading={search.loading} inputRef={search.inputRef} className="ui-section__search" />
@@ -50,8 +49,8 @@ export function Section({ id, title, help, count, search, action, more, children
 }
 
 /* ── SubHead: a small heading inside a Section, over one group of its rows (a role's
-   models, a schedule's runs); its count and one action beside it ── */
-export function SubHead({ children, help, count, action }: {
+   models, a schedule's runs); one action beside it ── */
+export function SubHead({ children, help, action }: {
   children: ReactNode
   /** what the group is, behind a "?" after the heading */
   help?: string
@@ -62,7 +61,6 @@ export function SubHead({ children, help, count, action }: {
     <div className="ui-subhead">
       <h3 className="ui-subhead__title">{children}</h3>
       {help && <Help text={help} label={typeof children === 'string' ? children : ''} />}
-      {count != null && <span className="ui-section__count">{count}</span>}
       {action && <div className="ui-section__action">{action}</div>}
     </div>
   )
@@ -146,7 +144,6 @@ export function PageIndex({ sections, children, label = 'On this page', classNam
         {sections.map(s => (
           <a key={s.id} href={`#${s.id}`} aria-current={s.id === on || undefined} onClick={jump(s.id)}>
             <span>{s.label}</span>
-            {s.count != null && <span className="page-index__n">{s.count}</span>}
           </a>
         ))}
       </nav>

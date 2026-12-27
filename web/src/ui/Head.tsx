@@ -67,7 +67,7 @@ const NARROW = 640
 export type Crumb = { label: string; href?: string; onClick?: (e: React.MouseEvent<HTMLElement>) => void }
 
 export function PlaceHead({
-  title, help, count, detail, titleAttr, level = 2, back, crumbs, lead, search, picker, shelf, more = [], actions,
+  title, help, detail, titleAttr, level = 2, back, crumbs, lead, search, picker, shelf, more = [], actions,
   newLabel, onNew, newHref, newPressed, newDisabled, tools, className,
 }: {
   /** left out in a sidebar that is the place's list (Celine's conversations) */
@@ -132,7 +132,7 @@ export function PlaceHead({
   }, [])
   // what it holds changed: measure again from the top
   const name = typeof title === 'string' ? title : null
-  useLayoutEffect(() => setStep(0), [name, count, shelf?.value, picker?.on, more.length])
+  useLayoutEffect(() => setStep(0), [name, shelf?.value, picker?.on, more.length])
   // eslint-disable-next-line react-hooks/exhaustive-deps -- measured after every render
   useLayoutEffect(() => {
     const el = row.current
@@ -214,7 +214,6 @@ export function PlaceHead({
              title={clip || titleAttr !== name ? titleAttr : undefined}>
             {open && <IconButton icon={ChevronLeft} label="Back to the list" size="sm" iconSize="md" onClick={() => shelf!.onChange('list')} />}
             <span className="place-head__name">{open ? SHELF[open].label : title}</span>
-            {count != null && <span className="place-head__count">{count}</span>}
             {help && !open && <Help text={help} label={typeof title === 'string' ? title : ''} />}
             {detail && <span className="place-head__detail">{detail}</span>}
           </H>
@@ -325,17 +324,17 @@ export function Toolbar({ state, filters = [], toggles = [], sort, group, classN
       <div ref={row} className="place-toolbar__row">
       {state && tight >= 3 && (() => {
         const now = state.options.find(o => o.value === state.value)
-        const items: MenuItem[] = state.options.map(o => ({ label: o.count ? `${o.label} ${o.count}` : o.label, current: o.value === state.value, onSelect: () => state.onChange(o.value) }))
+        const items: MenuItem[] = state.options.map(o => ({ label: o.label, current: o.value === state.value, onSelect: () => state.onChange(o.value) }))
         return (
           <Button size="sm" variant="ghost" iconEnd={ChevronDown} className="place-toolbar__tool" aria-haspopup="menu"
                   aria-expanded={at?.label === state.label} title={state.label} onClick={opener(state.label, items)}>
-            {now?.label}{!!now?.count && <span className="place-toolbar__n">{now.count}</span>}
+            {now?.label}
           </Button>
         )
       })()}
       {state && tight < 3 && (
         <Segmented label={state.label} value={state.value} onChange={state.onChange}
-                   options={state.options.map(o => ({ value: o.value, label: <>{o.label}{!!o.count && <span className="place-toolbar__n">{o.count}</span>}</> }))} />
+                   options={state.options.map(o => ({ value: o.value, label: o.label }))} />
       )}
       {filters.map(f => f.picked
         ? (
@@ -372,12 +371,11 @@ export function Toolbar({ state, filters = [], toggles = [], sort, group, classN
 
 /* ── GroupHead: above each group of a grouped list, in plain words; the title opens the
    group's own page. It never opens or closes. ── */
-export function GroupHead({ icon: Icon, title, detail, count, href, onClick, menu, onDrop, className }: {
+export function GroupHead({ icon: Icon, title, detail, href, onClick, menu, onDrop, className }: {
   icon?: LucideIcon
   title: ReactNode
   /** what the group is, muted ("Part of Real life") */
   detail?: ReactNode
-  /** with its noun: "22 conversations" */
   count?: string
   href?: string
   onClick?: (e: React.MouseEvent<HTMLElement>) => void
@@ -403,7 +401,6 @@ export function GroupHead({ icon: Icon, title, detail, count, href, onClick, men
         : onClick ? <button type="button" className="group-head__title group-head__title--link" onClick={onClick}>{inner}</button>
         : <span className="group-head__title">{inner}</span>}
       {detail && <span className="group-head__detail">{detail}</span>}
-      {count && <span className="group-head__count">{count}</span>}
       {menu && <MenuButton icon={MoreHorizontal} label={name ? `More for ${name}` : 'More'} items={menu} size="sm" className="group-head__more" />}
       {ctx.menu}
     </div>

@@ -24,6 +24,6 @@ export {
 } from './Bits'
 export { Message, ComposerBox, isSendKey } from './Message'
 export { Place, usePlace } from './Place'
-export { usePhone, isPhone, isNarrow, coarse } from './phone'
+export { usePhone, useNarrow, isPhone, isNarrow, coarse } from './phone'
 export { Picture, Player, Screen } from './Picture'
 export { Tree, type TreeNode } from './Tree'

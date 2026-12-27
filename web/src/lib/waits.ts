@@ -16,8 +16,11 @@ export type MissionWait = {
   group: string; kind: 'mission'; id: string; title: string; line: string; link: string; home: string | null
   why: string; text: string; asked: number[]; at: string; open: boolean; origin: { name: string; link: string | null } | null
 }
+export type ApprovalWait = {
+  group: string; kind: 'approval'; conversation?: string | null; approval: Approval
+}
 export type Wait =
-  | { group: string; kind: 'approval'; approval: Approval }
+  | ApprovalWait
   | MissionWait
   | { group: string; kind: 'login'; id: string; title: string; line: string; link: string }
   | { group: string; kind: 'thread'; id: string; title: string; line: string; link: string; from: string; at: string }

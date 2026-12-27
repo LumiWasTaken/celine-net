@@ -107,7 +107,7 @@ export function Events({ active }: { active: boolean }) {
         <div className="list-page__top">
           {data.tabs && (
             <Segmented label="Events" value={tab} onChange={setTab}
-                       options={data.tabs.map(t => ({ value: t.id, label: <>{t.label}{!!t.total && <span className="place-toolbar__n">{t.total}</span>}</> }))} />
+                       options={data.tabs.map(t => ({ value: t.id, label: t.label }))} />
           )}
           <Toolbar state={{ label: 'State', value: state ?? 'all', onChange: v => {
                        const s = v === 'all' ? null : v as EventsState
