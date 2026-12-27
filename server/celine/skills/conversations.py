@@ -134,7 +134,7 @@ class PastConversations:
             snippet_tokens=max(8, min(64, chars // 5)))
         if not hits:
             return ToolResult(content=f"No earlier conversation contains {query!r}. For "
-                                      f"their chats, use the Messages archive.")
+                                      f"their chats, use chat_archive__search.")
         lines = []
         lock, cls = await ctx.store.read(lambda c: (
             conversations.lock_archived(c), classify.of(c, [h["conversation_id"] for h in hits])))

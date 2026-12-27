@@ -362,10 +362,11 @@ class ChatArchive:
     @tool()
     async def search(
         self, ctx: ToolContext,
-        about: Annotated[list[str], "1 to 3 full sentences that describe the messages you "
-                                    "want: who, what, what happens. They are compared by "
-                                    "meaning, so no word has to match. Add a sentence in "
-                                    "the chats' language when it is not English."],
+        about: Annotated[list[str] | None, "1 to 3 full sentences that describe the messages you "
+                                           "want: who, what, what happens. They are compared by "
+                                           "meaning, so no word has to match. Add a sentence in "
+                                           "the chats' language when it is not English. Optional "
+                                           "when `words` is given."] = None,
         scope: Annotated[list[str] | None, "The sources to search: source ids such as "
                                            "[\"discord\"]. Leave it out, or pass "
                                            "[\"all\"], for every source."] = None,
@@ -394,6 +395,9 @@ class ChatArchive:
         from ..kb.retrieve import Settings, retrieve
         from ..kb.retrieve import episodes as E
         from ..kb.retrieve.rerank import from_config
+        if not _as_list(about) and not _as_list(words):
+            return ToolResult(content="Pass `about` (sentences describing what to find) or "
+                                      "`words` (exact words/phrases).", is_error=True)
         got = await self._where(ctx, scope, chats, written_by, when)
         if isinstance(got, ToolResult):
             return got

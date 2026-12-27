@@ -632,6 +632,12 @@ class Shell:
             return self._unreachable(name, e)
         if status == 404:
             return self._unknown(name, res)
+        if isinstance(res, dict) and res.get("state") in ("prompt", "done"):
+            left = self.wedged.get(ctx.conversation_id, 0) - 1
+            if left > 0:
+                self.wedged[ctx.conversation_id] = left
+            else:
+                self.wedged.pop(ctx.conversation_id, None)
         return await self._result(ctx, res, "stop", name, keys=["C-c"])
 
     @tool(read_only=True, open_world=True)

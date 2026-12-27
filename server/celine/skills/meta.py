@@ -112,6 +112,13 @@ class Skills:
                               "No skills here.", display={"skill": key})
         names = list(await self._here(ctx))
         if key not in names:
+            if "__" in key:
+                skill_name = key.split("__", 1)[0]
+                return ToolResult(
+                    content=f"No skill called {name!r} here (that is a tool name). Use "
+                            f"skills__load(names=[{name!r}]) for its parameters, or "
+                            f"skills__read_guide(name={skill_name!r}) for its skill guide.",
+                    is_error=True)
             return ToolResult(content=f"No skill called {name!r} here. The skills are: "
                                       f"{', '.join(names)}.", is_error=True)
         skill = self.registry.skills[key]

@@ -332,6 +332,8 @@ class UserDocuments:
             return ToolResult(content=f"{head}\n\nThe app is still extracting the text. Try "
                                       f"again in a moment.", images=seen)
         if not it["n_segments"]:
+            if seen:
+                return ToolResult(content=f"{head}\n\nImage attached above.", images=seen)
             why = it.get("error") or ("its content is not readable text" if it["kind"] == "file"
                                       else "the app found no text in it")
             return ToolResult(content=f"{head}\n\nNothing to read: {why}.", images=seen)
@@ -392,8 +394,9 @@ class UserDocuments:
             f"passages {first['seq'] + 1}-{last['seq'] + 1} of {n}"
         lines.insert(1, f"({pos})")
         lines.append("")
-        lines.append(f"earlier: {earlier or 'none (start of the document)'}; "
-                     f"later: {later or 'none (end of the document)'}")
+        lines.append(
+            f"earlier: {f'ref=\"{earlier}\", direction=\"before\"' if earlier else 'none (start of the document)'}; "
+            f"later: {later or 'none (end of the document)'}")
         return ToolResult(content="\n".join(lines),
                           display={"item": iid, "title": it["title"],
                                    "from": first["id"], "to": last["id"],
