@@ -53,8 +53,6 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     environment:
-      CELINE_LOGIN: ${CELINE_LOGIN:-on}
-      CELINE_PUBLISH: ${CELINE_PUBLISH:-127.0.0.1:8766}
       CELINE_TRUSTED_PROXIES: ${CELINE_TRUSTED_PROXIES:-}
       CELINE_ALLOWED_HOSTS: ${CELINE_ALLOWED_HOSTS:-}
       DISCORD_LINK_URL: http://discord-link:8768/mcp

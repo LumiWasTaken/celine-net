@@ -145,7 +145,6 @@ call :load_env
 echo.
 echo Current configuration (.env):
 echo   URL:      http://localhost:%APP_PORT%
-echo   Login:    %LOGIN_MODE%
 if defined CUR_PROFILES (
     echo   Add-ons:  %CUR_PROFILES%
 ) else (
@@ -154,7 +153,7 @@ if defined CUR_PROFILES (
 echo.
 echo What would you like to do?
 echo   [1] Start / Update  ^(update git repo + pull latest Docker images + start^)
-echo   [2] Change features, port, or login settings
+echo   [2] Change features or port
 echo   [3] Stop celine-net
 echo   [4] View status, recent logs ^& first-run setup code
 echo   [5] Start fresh     ^(wipe all data, chats ^& settings and set up from scratch^)
@@ -202,14 +201,10 @@ if "%USE_WA%"=="Y" set "NEW_PROFILES=%NEW_PROFILES%,whatsapp"
 if defined NEW_PROFILES set "NEW_PROFILES=%NEW_PROFILES:~1%"
 
 echo.
-call :ask_yn REQ_LOGIN "Require login on localhost? (answer n to skip login on this PC) [Y/n]:" Y
-set "LOGIN_MODE=on"
-if "%REQ_LOGIN%"=="N" set "LOGIN_MODE=off"
-
 :: Port check (finds default or existing port, checks if free when celine isn't already holding it)
 set "DEF_PORT=%APP_PORT%"
 if not defined DEF_PORT set "DEF_PORT=8766"
-docker compose ps --services --status running 2>nul | findstr /x "celine" >nul 2>nul
+docker compose ps --services --status running 2>nul | findstr /i "celine" >nul 2>nul
 if errorlevel 1 call :ensure_free_port DEF_PORT
 set "CHOSEN_PORT=%DEF_PORT%"
 set /p "CHOSEN_PORT=Local port for the web UI [%DEF_PORT%]: "
@@ -230,12 +225,11 @@ set "TZ_VAL=%CHOSEN_TZ%"
     echo CELINE_IMAGES=ghcr.io/lumiwastaken/celine-net
     echo CELINE_TAG=latest
     echo CELINE_PUBLISH=127.0.0.1:%APP_PORT%
-    echo CELINE_LOGIN=%LOGIN_MODE%
     echo TZ=%TZ_VAL%
 ) > ".env"
 
 echo.
-echo Saved .env ^(port %APP_PORT%, login %LOGIN_MODE%, time zone %TZ_VAL%^).
+echo Saved .env ^(port %APP_PORT%, time zone %TZ_VAL%^).
 
 :: Stop any previously running profile containers cleanly before starting new set
 docker compose %ALL_PROFILES% down --remove-orphans >nul 2>nul
@@ -260,44 +254,25 @@ if errorlevel 1 (
 :do_start_only
 call :load_env
 echo.
-echo Starting celine-net containers...
-docker compose up -d --remove-orphans
+echo Starting celine-net and waiting for health checks...
+docker compose up -d --remove-orphans --wait --wait-timeout 90
 if errorlevel 1 (
     echo.
-    echo [!] Failed to start containers ^(port %APP_PORT% may be in use or reserved by Windows^).
+    echo [!] Containers failed to start or become healthy ^(port %APP_PORT% may be in use^).
     echo     Re-run setup.bat and choose option [2] to pick a different port.
-    echo.
-    docker compose logs --tail 25
+    echo --------------------------------------------------------
+    docker compose logs --tail 40 celine
+    echo --------------------------------------------------------
     if "%CLI_CMD%"=="" pause
     exit /b 1
 )
 
-echo Waiting for celine to become healthy...
-set /a H_TRIES=0
-:health_loop
-docker compose ps --status healthy --services 2>nul | findstr /x "celine" >nul 2>nul
-if not errorlevel 1 goto :healthy_ok
-set /a H_TRIES+=1
-if %H_TRIES% geq 45 goto :healthy_timeout
-timeout /t 2 /nobreak >nul
-goto :health_loop
-
-:healthy_timeout
-echo.
-echo [!] celine did not report healthy within 90 seconds. Recent container logs:
-echo --------------------------------------------------------
-docker compose logs --tail 40 celine
-echo --------------------------------------------------------
-if "%CLI_CMD%"=="" pause
-exit /b 1
-
-:healthy_ok
 echo.
 echo ========================================================
 echo   celine-net is running at: http://localhost:%APP_PORT%
 echo ========================================================
 echo.
-if /i "%LOGIN_MODE%"=="on" call :print_setup_code
+call :print_setup_code
 echo Tip for local LLMs ^(LM Studio, llama.cpp, Ollama, koboldcpp^):
 echo   Use http://host.docker.internal:^<port^> as the Address in Settings -^> Models.
 echo.
@@ -322,7 +297,7 @@ echo.
 echo --- Running containers ---
 docker compose %ALL_PROFILES% ps
 echo.
-if /i "%LOGIN_MODE%"=="on" call :print_setup_code
+call :print_setup_code
 echo --- Last 40 log lines (celine) ---
 docker compose logs --tail 40 celine
 echo.
@@ -376,14 +351,12 @@ exit /b 0
 
 :load_env
 set "CUR_PROFILES="
-set "LOGIN_MODE=on"
 set "PUBLISH_RAW=127.0.0.1:8766"
 set "APP_PORT=8766"
 set "TZ_VAL="
 if not exist ".env" exit /b 0
 for /f "usebackq eol=# tokens=1,* delims==" %%a in (".env") do (
     if /i "%%a"=="COMPOSE_PROFILES" set "CUR_PROFILES=%%b"
-    if /i "%%a"=="CELINE_LOGIN" if not "%%b"=="" set "LOGIN_MODE=%%b"
     if /i "%%a"=="CELINE_PUBLISH" if not "%%b"=="" set "PUBLISH_RAW=%%b"
     if /i "%%a"=="TZ" if not "%%b"=="" set "TZ_VAL=%%b"
 )

@@ -79,7 +79,6 @@ fi
 # ---- Helpers -----------------------------------------------------------------
 load_env() {
     CUR_PROFILES=""
-    LOGIN_MODE="on"
     PUBLISH_RAW="127.0.0.1:8766"
     APP_PORT="8766"
     TZ_VAL=""
@@ -88,7 +87,6 @@ load_env() {
             case "$k" in
                 ''|'#'*) continue ;;
                 COMPOSE_PROFILES) CUR_PROFILES=$v ;;
-                CELINE_LOGIN) [ -n "$v" ] && LOGIN_MODE=$v ;;
                 CELINE_PUBLISH) [ -n "$v" ] && PUBLISH_RAW=$v ;;
                 TZ) [ -n "$v" ] && TZ_VAL=$v ;;
             esac
@@ -200,30 +198,11 @@ pull_and_start() {
 start_only() {
     load_env
     echo ""
-    echo "Starting celine-net containers..."
-    if ! docker compose up -d --remove-orphans; then
+    echo "Starting celine-net and waiting for health checks..."
+    if ! docker compose up -d --remove-orphans --wait --wait-timeout 90; then
         echo ""
-        echo "[!] Failed to start containers (port $APP_PORT may be in use)."
+        echo "[!] Containers failed to start or become healthy (port $APP_PORT may be in use)."
         echo "    Re-run ./setup.sh and choose [2] to pick a different port."
-        docker compose logs --tail 25 || true
-        exit 1
-    fi
-
-    echo "Waiting for celine to become healthy..."
-    i=0
-    healthy=0
-    while [ "$i" -lt 45 ]; do
-        if docker compose ps --status healthy --services 2>/dev/null | grep -qx celine; then
-            healthy=1
-            break
-        fi
-        i=$((i + 1))
-        sleep 2
-    done
-
-    if [ "$healthy" != "1" ]; then
-        echo ""
-        echo "[!] celine did not report healthy within 90 seconds. Recent container logs:"
         echo "--------------------------------------------------------"
         docker compose logs --tail 40 celine || true
         echo "--------------------------------------------------------"
@@ -233,9 +212,7 @@ start_only() {
     printf '\n========================================================\n'
     printf '  celine-net is running at: http://localhost:%s\n' "$APP_PORT"
     printf '========================================================\n\n'
-    if [ "$LOGIN_MODE" = "on" ]; then
-        print_setup_code
-    fi
+    print_setup_code
     echo "Tip for local LLMs (LM Studio, llama.cpp, Ollama, koboldcpp):"
     echo "  Use http://host.docker.internal:<port> as the Address in Settings -> Models."
     echo ""
@@ -265,11 +242,6 @@ run_wizard() {
     ask_yn "Enable WhatsApp archive connector (whatsapp)? [y/N]:" N && add_p whatsapp || true
 
     printf '\n'
-    login_mode="on"
-    if ! ask_yn "Require login on localhost? (answer n to skip login on this machine) [Y/n]:" Y; then
-        login_mode="off"
-    fi
-
     def_port="${APP_PORT:-8766}"
     if ! docker compose ps --services --status running 2>/dev/null | grep -qx celine; then
         free_p=$(find_free_port "$def_port")
@@ -296,10 +268,9 @@ COMPOSE_PROFILES=$profiles
 CELINE_IMAGES=ghcr.io/lumiwastaken/celine-net
 CELINE_TAG=latest
 CELINE_PUBLISH=127.0.0.1:$APP_PORT
-CELINE_LOGIN=$login_mode
 TZ=$TZ_VAL
 EOF
-    printf '\nSaved .env (port %s, login %s, time zone %s).\n' "$APP_PORT" "$login_mode" "$TZ_VAL"
+    printf '\nSaved .env (port %s, time zone %s).\n' "$APP_PORT" "$TZ_VAL"
     # shellcheck disable=SC2086
     docker compose $ALL_PROFILES down --remove-orphans >/dev/null 2>&1 || true
     pull_and_start
@@ -320,7 +291,7 @@ do_logs() {
     # shellcheck disable=SC2086
     docker compose $ALL_PROFILES ps
     echo ""
-    [ "$LOGIN_MODE" = "on" ] && print_setup_code || true
+    print_setup_code
     echo "--- Last 40 log lines (celine) ---"
     docker compose logs --tail 40 celine || true
     echo ""
@@ -375,7 +346,6 @@ while true; do
     echo ""
     echo "Current configuration (.env):"
     echo "  URL:      http://localhost:$APP_PORT"
-    echo "  Login:    $LOGIN_MODE"
     if [ -n "$CUR_PROFILES" ]; then
         echo "  Add-ons:  $CUR_PROFILES"
     else
@@ -384,7 +354,7 @@ while true; do
     echo ""
     echo "What would you like to do?"
     echo "  [1] Start / Update  (update git repo + pull latest Docker images + start)"
-    echo "  [2] Change features, port, or login settings"
+    echo "  [2] Change features or port"
     echo "  [3] Stop celine-net"
     echo "  [4] View status, recent logs & first-run setup code"
     echo "  [5] Start fresh     (wipe all data, chats & settings and set up from scratch)"

@@ -75,10 +75,8 @@ def startup_problem(server: dict, host: str, port: int, dev: bool) -> str | None
     except AuthConfigError as e:
         return str(e)
     if not is_loopback(host):
-        pub = os.environ.get("CELINE_PUBLISH", "").strip()
-        if not (pub and pub.startswith(("127.0.0.1:", "[::1]:", "localhost:"))):
-            return (f"The login is off, so Celine may only bind to loopback (127.0.0.1 or "
-                    f"::1), not {host}. Set CELINE_LOGIN=on (docs/DEPLOY.md).")
+        return (f"The login is off, so Celine may only bind to loopback (127.0.0.1 or "
+                f"::1), not {host}. Set CELINE_LOGIN=on (docs/DEPLOY.md).")
     return None
 
 
