@@ -18,7 +18,6 @@ from celine.errors import install_error_handler
 from celine.intercom import Intercom
 from celine.intercom.addresses import Refused
 from celine.missions import store as missions, watch
-from celine.schedules.variables import last_exchange
 from celine.skills import ToolContext
 from celine.skills.conversations import PastConversations
 from celine.turns import store as turns
@@ -132,7 +131,6 @@ async def test_the_agents_reviews_leave_an_archived_chat_out_and_its_search_mark
     assert f"(conversation {gone[:8]}, archived)" in found, "found on purpose, marked"
     assert (await skill.read(ctx, gone[:8])).content.startswith(
         f"conversation {gone[:8]}, archived:")
-    assert await store.read(last_exchange) == ["buy milk"], "the routine's {{on_mind}} skips it"
 
 
 async def test_the_users_message_opens_it_again_and_the_agent_answers(api, store):

@@ -1,4 +1,5 @@
-"""The automatic context switch (api/context.py)."""
+"""Reply context route (`api/context.py`): inspecting what a reply's user message brought
+up (`report.mind`)."""
 from __future__ import annotations
 
 import json
@@ -12,32 +13,6 @@ from celine.api import context as context_api
 from celine.conversations import store as conversations
 
 pytestmark = pytest.mark.anyio
-
-
-async def _events(store, kind: str) -> list[dict]:
-    return await store.read(lambda c: [json.loads(r[0]) for r in c.execute(
-        "SELECT data FROM global_events WHERE type=? ORDER BY id", (kind,))])
-
-
-async def test_the_switch_holds_for_its_sub_agents(
-        tmp_path, monkeypatch, store):
-    scratch(tmp_path, monkeypatch)
-    cfg = boot.load()
-    app = make_app(cfg, store)
-    app.include_router(context_api.router)
-    mission = await conversations.create(store, "Learn", kind="mission")
-    sub = await conversations.create(store, "scout", agent_of=mission, agent_name="scout")
-    async with client(app) as c:
-        assert (await c.get(f"/api/conversations/{mission}/auto-context")).json() == \
-            {"on": True}
-        r = await c.put(f"/api/conversations/{mission}/auto-context", json={"on": False})
-        assert r.json() == {"on": False}
-        assert (await c.get(f"/api/conversations/{sub}/auto-context")).json() == \
-            {"on": False}
-        assert await _events(store, "conversation.auto_context") == [
-            {"id": mission, "on": False}, {"id": sub, "on": False}]
-        assert (await c.put("/api/conversations/nope/auto-context",
-                            json={"on": True})).status_code == 404
 
 
 async def test_a_reply_shows_its_own_block_for_the_message_it_answers(

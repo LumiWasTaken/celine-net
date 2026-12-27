@@ -1,6 +1,6 @@
 """What its context leaves out or names: the own-mind block in full only when
-something in it changed (skills/mind.py), always-loaded notes over 1.5 KB as their head
-(turns/loads.py), and every tool result named by its tool on the wire (backends)."""
+something in it changed (skills/mind.py), and every tool result named by its tool on
+the wire (backends)."""
 from __future__ import annotations
 
 import json
@@ -10,7 +10,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from notes_fixtures import notes_cfg, select_turn, write_notes
 from test_anthropic import thought_and_called
 
 from celine.backends.ollama import OllamaBackend
@@ -19,7 +18,7 @@ from celine.config import BackendConfig
 from celine.boot import load
 from celine.conversations import store as conversations
 from celine.skills import Registry, mind
-from celine.turns import context, loads, message_context
+from celine.turns import context, message_context
 
 pytestmark = pytest.mark.anyio
 
@@ -162,40 +161,6 @@ async def test_the_last_block_is_the_one_on_the_branch_the_agent_still_sees(stor
 
 
 # ---- always-loaded notes over 1.5 KB -------------------------------------------------------
-
-def _carried(got, path: str) -> str:
-    return next(n["text"] for n in got.notes if n["path"] == path)
-
-
-async def test_an_always_note_over_the_limit_carries_its_head_and_marked_lines(
-        store, tmp_path):
-    cfg = notes_cfg(tmp_path)
-    head = "load: always\nkeys: jobs\n\n"
-    whole = head + "x" * (loads.ALWAYS_MAX - len(head))           # exactly at the limit
-    marked = head + "!! the interview is on friday\n" + "filler line\n" * 200 + \
-        "- !! never call before 10\n"
-    plain = "a line of the note\n" * 200
-    await write_notes(store, cfg, {"jobs.md": whole, "people/sam-jobs.md": marked,
-                                   "plain.md": "load: always\n\n" + plain,
-                                   "samples.md": "load: always\n\n" + plain})
-    cid = await conversations.create(store)
-    got = await select_turn(store, cfg, None, cid, 1)
-    assert len(whole.strip().encode()) == loads.ALWAYS_MAX
-    assert _carried(got, "jobs.md") == whole.strip(), "at the limit: whole"
-    assert _carried(got, "people/sam-jobs.md") == (
-        "load: always\nkeys: jobs\n!! the interview is on friday\n- !! never call before 10"
-        '\n\nrest via notebook__read(path="people/sam-jobs.md")')
-    first = _carried(got, "plain.md")
-    assert first.endswith('\n\nrest via notebook__read(path="plain.md")')
-    assert first.startswith("load: always\n\na line of the note\n")
-    assert len(first.split("\n\nrest via")[0].encode()) <= loads.ALWAYS_MAX
-    assert _carried(got, "samples.md").endswith("a line of the note"), "its voice whole"
-
-    await write_notes(store, cfg, {"jobs.md": whole + "y"})        # one byte over
-    got = await select_turn(store, cfg, None, cid, 2)
-    assert _carried(got, "jobs.md") == \
-        'load: always\nkeys: jobs\n\nrest via notebook__read(path="jobs.md")'
-
 
 # ---- every tool result with its tool's name ------------------------------------------------
 

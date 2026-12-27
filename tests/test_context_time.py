@@ -134,7 +134,7 @@ async def test_the_agents_request_tells_it_the_fallback_and_why(tmp_path, monkey
         return httpx.Response(200, json={"running": [], "models": []})
     llm = LLM(cfg, router=Router(cfg, None, transport=httpx.MockTransport(reply)))
     cid = await conversations.create(store)
-    carried = SimpleNamespace(notes=[], skills=[], others={}, loaded_notes=frozenset())
+    carried = SimpleNamespace(skills=[], others={})
     backend = llm.bind(role="chat", priority=Priority.AGENT, conversation_id=cid)
 
     async def tail(b=backend):

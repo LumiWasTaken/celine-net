@@ -1,7 +1,7 @@
 """The notebook: its own space, as files, `var/notebook/` (agent.notebook).
 
 A sub-agent's conversation may be limited to one folder (`conversations.notebook_folder`,
-set by sub_agents/skill.py). The limit is enforced here, in every tool and in the index,
+set by sub_agents/skill.py). The limit is enforced here in every tool,
 never left to the prompt."""
 from __future__ import annotations
 
@@ -9,48 +9,16 @@ import asyncio
 import json
 import re
 from datetime import datetime, timezone
-from fnmatch import fnmatch
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated, Literal
 
-from ..config import CONFIG_DIR
 from ..turns.compact import one_line
-from . import ToolContext, ToolResult, guide, knob, tool, described
+from . import ToolContext, ToolResult, guide, tool, described
 from . import notebook_index
 from .anchors import Edit, EditRefused, apply, is_stamp, lines_of, numbered, plan
 from ..clock import zone
 from ..errors import ToolRefused
-
-# Settings, Advanced, read at use (cfg.r): the index in every system prompt, capped both
-# ways, and both caps are told to it
-KNOBS = (
-    knob("notebook.index_max_entries", "Notes in the index", None, 1, 10_000, 10,
-         "How many notes the notebook index in every system prompt lists."),
-    knob("notebook.index_max_chars", "Index length", "characters", 100, 1_000_000, 4000,
-         "How long the notebook index in every system prompt may be."),
-)
-# the seeds ship as config/notebook_seed/<rel>, copied once, its own from then on; it reads
-# them and never writes or deletes them (owner "config")
-SEEDS = {
-    "identity.md": "who you are, written by {{username}}",
-    "opinions/README.md": "what goes under opinions/",
-    "appearance/README.md": "what goes under appearance/",
-}
-# its own: created empty once, never protected, never re-created once it deletes them;
-# appearance/ only with images on, made at the first start that has it on (the folder is
-# the mark: its README is a seed, so the folder stays)
-PLACEHOLDERS = {
-    "appearance/body.md": "(empty. yours to fill, or leave.)\n",
-    "appearance/face.md": "(empty. yours to fill, or leave.)\n",
-    "appearance/hair.md": "(empty. yours to fill, or leave.)\n",
-    "appearance/clothes.md": "(empty. yours to fill, or leave.)\n",
-    "opinions/{{username}}.md": "(what you think of {{username}}. yours.)\n",
-    "curious.md": None,            # notebook/curious.md, read when seeded
-}
-NOTES_HEAD = "[your notes]"   # notes_block's first line (turns/legend.py)
-UNNAMED = ("", "User")      # the user's name before the first run sets it
-WAITING = "placeholders were created, the ones named after the user wait for a name\n"
 
 
 class Notebook:
@@ -61,9 +29,10 @@ class Notebook:
 
     def __init__(self, cfg):
         self.cfg = cfg
-        self.protected = set(SEEDS)
         # the notes the user marked as theirs, toggled from the browser (kv)
         self.marked: set[str] = set()
+        if getattr(cfg, "agent", None) is not None and getattr(cfg.agent, "notebook", None) is not None:
+            self.root.mkdir(parents=True, exist_ok=True)
 
     def carry(self, old) -> None:
         """A reload's rebuild keeps the marks (reload.py)."""
@@ -73,13 +42,6 @@ class Notebook:
     def root(self) -> Path:
         """The agent's notebook, the one notebook."""
         return self.cfg.agent.notebook
-
-    async def message_context(self, ctx: ToolContext, message: dict):
-        """`[your memory]`: the sections of its notes a new user message brings up,
-        graded (skills/recall.py)."""
-        from . import recall
-        return await recall.block(self.cfg, ctx.store, ctx.conversation_id, ctx.turn_id,
-                                  message)
 
     async def load_marks(self, store) -> None:
         raw = await store.kv_get("notebook_protected")
@@ -103,12 +65,10 @@ class Notebook:
         return ""
 
     def owner(self, path: str) -> str | None:
-        """'config', 'marked', 'generated', or None when the file is its own."""
+        """'marked', 'generated', or None when the file is its own."""
         rel = str(Path(path))
         if rel == "tools" or rel.startswith("tools/"):
             return "generated"
-        if rel in self.protected:
-            return "config"
         if rel in self.marked:
             return "marked"
         return None
@@ -120,65 +80,16 @@ class Notebook:
         registry = getattr(self.app, "registry", None)      # the running app's
         return render(registry, self.cfg) if registry is not None else {}
 
-    async def seed(self, store) -> list[str]:
-        return await self.seed_one(store)
-
-    async def seed_one(self, store) -> list[str]:
-        """Write the files {{username}} owns if they are missing. Never overwrites."""
-        from ..settings import features
-        made = []
-        self.root.mkdir(parents=True, exist_ok=True)
-        images = features.on(self.cfg, "images")
-        looks = images and not (self.root / "appearance").exists()
-        for rel, summary in SEEDS.items():
-            target = self.root / rel
-            if target.exists() or (rel.startswith("appearance/") and not images):
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            # kept as written: {{name}} and {{username}} are filled in when read, so
-            # the names set on the first run (after this seed) are the ones it reads
-            body = (CONFIG_DIR / "notebook_seed" / rel).read_text()
-            target.write_text(body)
-            await notebook_index.upsert(store, rel, self.cfg.substitute(summary),
-                                         len(body), body, self.cfg)
-            made.append(rel)
-        for rel, body in PLACEHOLDERS.items():
-            if rel.startswith("appearance/") and looks:
-                made.append(await self._placeholder(store, rel, body))
-        marker = self.root / ".placeholders"
-        first = not marker.exists()
-        if first or marker.read_text() == WAITING:
-            waiting = False
-            for rel, body in PLACEHOLDERS.items():
-                named = "{{username}}" in rel
-                if rel.startswith("appearance/") or (not first and not named):
-                    continue
-                if named and self.cfg.user in UNNAMED:
-                    waiting = True          # named after the user, once there is a name
-                    continue
-                rel = self.cfg.substitute(rel)
-                if not (self.root / rel).exists():
-                    made.append(await self._placeholder(store, rel, body))
-            marker.write_text(WAITING if waiting else "placeholders were created once\n")
-        return made
-
-    async def _placeholder(self, store, rel: str, body: str | None) -> str:
-        target = self.root / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        body = self.cfg.substitute(body or (CONFIG_DIR / "notebook_seed" / rel).read_text())
-        target.write_text(body)
-        await notebook_index.upsert(store, rel, "placeholder, not written yet", len(body), body, self.cfg)
-        return rel
-
     async def reconcile(self, store) -> dict[str, int]:
         """The files and the index agree at startup. A
         text file the index does not know (restored from a backup, written outside the
-        app) is indexed with a stand-in summary; a file whose size changed outside the
+        app) is indexed with a stand-in summary; a file whose content changed outside the
         app is re-indexed; an entry whose file is gone is dropped. tools/ is generated
         and skipped."""
         return await self._reconcile_one(store)
 
     async def _reconcile_one(self, store) -> dict[str, int]:
+        self.root.mkdir(parents=True, exist_ok=True)
         return await notebook_index.reconcile(
             store, self.root, self.cfg, lambda rel: self.owner(rel) == "generated")
 
@@ -238,11 +149,6 @@ class Notebook:
                 "touched_at": row["touched_at"], "terms": [],
                 "snippet": excerpt, "section": section, "excerpt": excerpt}
 
-    def identity(self) -> str | None:
-        """identity.md with its name and the user's filled in as they are now."""
-        p = self.root / "identity.md"
-        return self.cfg.substitute(p.read_text()) if p.exists() else None
-
     def _resolve(self, path: str, folder: str | None = None) -> Path:
         """Confine to the notebook root, symlinks included, and to `folder` when the
         conversation is limited to one. ToolRefused, the tool's answer, when not."""
@@ -279,9 +185,8 @@ class Notebook:
         {{username}} asks you to remember, their preferences and corrections, your plans,
         your diary. Do not copy chat messages: keep references. Write or update the note
         first, then give {{username}} the full answer in your reply. You cannot write
-        {{username}}'s notes. Head lines right under the first line steer a note:
-        `keys: ram, laptop` loads it when one comes up, `load: always`, `class:
-        public, informal, nsfw or sensitive`."""
+        {{username}}'s notes. A head line right under the first line sets a note's class:
+        `class: public, informal, nsfw or sensitive`."""
         try:
             p, path = self._place(path, await folder_of(ctx))
         except ToolRefused as e:
@@ -305,7 +210,7 @@ class Notebook:
     async def read(
         self,
         ctx: ToolContext,
-        path: Annotated[str, "The path, from your index or notebook__list."],
+        path: Annotated[str, "The path, from notebook__list or notebook__search."],
         from_line: Annotated[int, "Start at this line, for the next part."] = 1,
     ) -> ToolResult:
         """Read one note. Each line comes as `<n>:<hash>| <text>`. `n:hash` is the anchor
@@ -328,11 +233,9 @@ class Notebook:
         text = p.read_text(newline="")       # reading leaves the index's order alone
         head = ""
         if self._owned_by_user(path):
-            text = self.cfg.substitute(text)  # a seeded note names it as it is now
+            text = self.cfg.substitute(text)
             head = self.cfg.substitute(f"({path} is {{{{username}}}}'s. You can read it, "
                                        f"not change it.)\n\n")
-        elif _is_placeholder(text):
-            head = f"({path} is yours and still a placeholder. Fill it in whenever you want.)\n\n"
         lines = lines_of(text)[0]
         first = max(1, from_line)
         if lines and first > len(lines):
@@ -420,8 +323,9 @@ class Notebook:
         """Search your notes by word and, with Vector Notebook on, by meaning over paths,
         summaries and text: a note matches when it holds any word of the query or means
         something like it, the notes with the most and rarest of them first; "quoted words"
-        match only as that phrase. Search before you write a fact. Search when {{username}} asks what you
-        know. Returns: per note its path, day, summary and keys, then per section that
+        match only as that phrase. Search before you write a fact. Search when prior
+        context, preferences, plans or notes matter, and when {{username}} asks what you
+        know. Returns: per note its path, day, summary and class, then per section that
         matches its heading and its matching line with the lines around it, numbered
         as notebook__read numbers them (`12:` the match, `11-` around it), so you read
         from there or not at all."""
@@ -466,9 +370,8 @@ class Notebook:
         folder: Annotated[str | None, "Only notes under this folder, such as "
                                       "people."] = None,
     ) -> ToolResult:
-        """List your notes, each with the day it last changed, its summary and its head
-        lines ([keys: ...], [class], or [no keys]), all or one folder. A note without a
-        tag is yours."""
+        """List your notes, each with the day it last changed, its summary and its class
+        ([class]), all or one folder. A note without a tag is yours."""
         limit = await folder_of(ctx)
         if limit:
             if folder:
@@ -531,7 +434,7 @@ class Notebook:
             if rel == "tools" or rel.startswith("tools/"):
                 return ToolResult(content="tools/ is not part of your notebook.",
                                   is_error=True)
-        users = [p for p in sorted(self.protected | self.marked) if _inside(p, src)]
+        users = [p for p in sorted(self.marked) if _inside(p, src)]
         if users:
             return ToolResult(content=self.cfg.substitute(
                 f"{users[0]} is {{{{username}}}}'s. It stays where it is."), is_error=True)
@@ -556,8 +459,8 @@ class Notebook:
         """The sections of a note where search terms stand, as the search shows them:
         heading, then the first matching line with up to SEARCH_CONTEXT lines of that
         section around it (blank ones left out), at most SEARCH_SECTIONS sections, then
-        the headings of the others. The stamp and the head lines (up to the first blank
-        line) are not searched: the head line of the note says them."""
+        the headings of the others. Line 1 (the stamp) and contiguous head lines at the
+        top are skipped."""
         p = self.root / rel
         if not terms or not p.is_file():
             return []
@@ -565,7 +468,7 @@ class Notebook:
         if self._owned_by_user(rel):
             text = self.cfg.substitute(text)
         lines = lines_of(text)[0]
-        body = next((n + 1 for n, x in enumerate(lines, 1) if not x.strip()), 1)
+        body = _body_start(lines)
         word = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, terms)) + r")(?!\w)", re.I)
         # section start -> (heading, its first line, its first matching line)
         found: dict[int, tuple[str, int, int]] = {}
@@ -591,30 +494,35 @@ class Notebook:
         return out
 
     def _heads(self, rel: str) -> str:
-        """` [keys: a, b] [class]` of one note, ` [no keys]` without keys."""
-        keys = keys_of(self.root, rel)
-        cls = class_line(read_note(self.root, rel, head=True) or "")
-        out = f" [keys: {', '.join(keys)}]" if keys else " [no keys]"
-        return out + (f" [{cls}]" if cls != UNCLASSED else "")
-
-    async def prompt_fragment(self, ctx: ToolContext) -> str | None:
-        if identity := self.identity():
-            return self.cfg.substitute(
-                "identity.md, from your notebook ({{username}} wrote it, you read it):\n\n"
-            ) + identity.strip()
-        return None
-
-    async def tail_part(self, ctx: ToolContext) -> str | None:
-        """Its notebook's index, for the tail of a turn (turns/prompt.py tail_text): it
-        changes as it writes, so it stays out of the system prompt."""
-        return await build_index_fragment(ctx.store, self.cfg, self.tag,
-                                          await folder_of(ctx), ctx.loaded_notes)
+        """` [class]` of one note when classed, else ""."""
+        cls = class_line(head_of(self.root, rel) or "")
+        return f" [{cls}]" if cls != UNCLASSED else ""
 
 
 SEARCH_SECTIONS = 3     # sections of one note a search shows
 SEARCH_CONTEXT = 1      # lines before and after a matching line (ripgrep -C)
 SEARCH_WIDTH = 160      # characters of one shown line
 _HEADING = re.compile(r"^## +(.+?)\s*$")
+_HEAD_LINE = re.compile(r"^\s*class\s*:", re.I)
+
+
+def _body_start(lines: list[str]) -> int:
+    """1-based first body line after line 1's stamp and any contiguous head lines."""
+    i = 1 if lines and is_stamp(lines[0]) else 0
+    j = i
+    if j < len(lines) and lines[j].strip() == "---":
+        j += 1
+    saw = False
+    while j < len(lines) and _HEAD_LINE.match(lines[j]):
+        saw = True
+        j += 1
+    if saw and j < len(lines) and lines[j].strip() == "---":
+        j += 1
+    if saw:
+        i = j
+    while i < len(lines) and not lines[i].strip():
+        i += 1
+    return i + 1
 
 
 def _around(line: str, word) -> str:
@@ -680,11 +588,6 @@ def _inside(path: str, folder: str) -> bool:
     return path == folder or path.startswith(folder + "/")
 
 
-def _is_placeholder(text: str) -> bool:
-    text = unstamped(text)
-    return text.strip().startswith("(") and "yours" in text[:120]
-
-
 # Line 1 of every note: when it last changed, in the app's time zone. The code writes it
 # on every change (its tools and the notebook browser); its edits cannot touch it, and a
 # stamp inside what it writes is replaced. A note without one gets it on its next change.
@@ -741,7 +644,7 @@ UNCLASSED = "unclassed"     # a note without a class line: the leak rule judges 
 def head_line(text: str, key: str) -> list[str] | None:
     """What a note's `key:` head line says, lowercased and split at commas; None without
     one. Head lines are those before its first blank line, after the Last changed line
-    (a `---` line around them is fine): `load:`, `keys:`, `class:`."""
+    (a `---` line around them is fine): `class:`."""
     pat = re.compile(rf"^\s*{re.escape(key)}\s*:\s*(.*?)\s*$", re.I)
     for line in unstamped(text).lstrip("\r\n").splitlines():
         if not line.strip():
@@ -749,17 +652,6 @@ def head_line(text: str, key: str) -> list[str] | None:
         if m := pat.match(line):
             return [w.strip().lower() for w in m[1].split(",") if w.strip()]
     return None
-
-
-def load_line(text: str) -> list[str] | None:
-    """What a note's `load:` line says: ["always"] or ["off"]; None without one
-    (turns/loads.py)."""
-    return head_line(text, "load")
-
-
-def keys_line(text: str) -> list[str]:
-    """The words of a note's `keys:` line: it loads when one comes up in the talk."""
-    return head_line(text, "keys") or []
 
 
 def class_line(text: str) -> str:
@@ -786,27 +678,8 @@ def read_note(root: Path, rel: str, head: bool = False) -> str | None:
         return (f.read(2000) if head else f.read()).strip()
 
 
-def carried_text(text: str) -> str:
-    """What it carries of a note: everything before a `## earlier` heading (the older
-    voice samples, conversations/samples.py, stay in the file, not in its context)."""
-    at = text.find("\n## earlier\n")
-    return text if at < 0 else text[:at].rstrip()
-
-
-def load_of(rel: str, head: str, user: str) -> str | None:
-    """What a note's head says: "always", "off", or None. The notes on the
-    user, `people/<user>.md` and `people/<user>-*.md`, are always loaded (not
-    `people/<user>s-<name>.md`)."""
-    load = load_line(head)
-    if load is not None:
-        return "always" if "always" in load else "off"
-    mine = user and (rel == f"people/{user}.md" or fnmatch(rel, f"people/{user}-*.md"))
-    return "always" if mine else None
-
-
 def head_of(root: Path, rel: str) -> str | None:
-    """A note's first 2,000 characters, read again only when its mtime changes. Recall
-    checks every note's load mode on each message; this keeps that a stat, not a read."""
+    """A note's first 2,000 characters, read again only when its mtime changes."""
     p = root / rel
     try:
         mtime = p.stat().st_mtime_ns
@@ -818,107 +691,6 @@ def head_of(root: Path, rel: str) -> str | None:
 @lru_cache(maxsize=4096)
 def _head_at(root: Path, rel: str, mtime: int) -> str | None:
     return read_note(root, rel, head=True)
-
-
-def keys_of(root: Path, rel: str) -> list[str]:
-    """A note's `keys:` words (keys_line), from the same mtime-cached head."""
-    return list(keys_line(head_of(root, rel) or ""))
-
-
-def recall_keys(root: Path, rel: str, user: str) -> list[str]:
-    """Keys whose note may come back automatically: not a pinned or `load: off` note and
-    not a skill's own note, which arrives with its skill. Chat recall and routines share
-    this one rule; explicit read and search are unaffected."""
-    if re.fullmatch(r"skills/[^/]+\.md", rel) or \
-            load_of(rel, head_of(root, rel) or "", user) is not None:
-        return []
-    return keys_of(root, rel)
-
-
-def without_load(text: str) -> str:
-    """A note as the notes block shows it: without its `load:` head line, which only says
-    why it is in the block."""
-    lines = text.splitlines()
-    end = next((i for i, x in enumerate(lines) if not x.strip() and i), len(lines))
-    return "\n".join(x for i, x in enumerate(lines)
-                     if i >= end or not re.match(r"\s*load\s*:", x, re.I)).strip()
-
-
-def notes_block(cfg, notes: list[dict]) -> str | None:
-    """Every note it always carries (turns/loads.py Carried.notes) as one block, the
-    ones the user left out here named in one line: what the Context tab measures."""
-    from ..turns.loads import OFF_HERE
-    return notes_part(cfg, {n["path"]: without_load(n["text"]) for n in notes
-                            if n["state"] == "included"},
-                      [n["path"] for n in notes if n["why"] == OFF_HERE])
-
-
-def notes_part(cfg, notes: dict[str, str], off=()) -> str | None:
-    """Notes it always carries, as a tail sends them (turns/context.py tail_wire): each
-    by its path, without its `load:` line; the ones the user left out here named in one
-    line. A tail sends the notes that are new or changed since the tail before it."""
-    if not notes and not off:
-        return None
-    parts = [cfg.substitute(
-        f"{NOTES_HEAD} you always carry: your notes about {{{{username}}}} and the ones "
-        "you set to load always. A keys line in a note names the words that bring it "
-        "back. Read any other note with notebook__read.")]
-    parts += [f"### {path}\n{notes[path]}" for path in sorted(notes)]
-    if off:
-        parts.append(cfg.substitute(f"Left out by {{{{username}}}} in this conversation: "
-                                    f"{', '.join(sorted(off))}."))
-    return "\n\n".join(parts)
-
-
-async def build_index_fragment(store, cfg, tag=lambda path: "",
-                               folder: str | None = None,
-                               loaded: frozenset[str] = frozenset()) -> str | None:
-    """The agent's index, injected every turn. Capped two ways, and both caps are told to.
-    `map.md` at the root (of `folder`, when the conversation is limited to one) comes
-    first whenever it exists: its own table of contents. In a limited conversation
-    only entries inside the folder are shown. The notes `loaded` in full are left out:
-    they are in its request already (the always ones in the system prompt, the others
-    in the tail)."""
-    max_entries = int(cfg.r("notebook.index_max_entries"))
-    max_chars = int(cfg.r("notebook.index_max_chars"))
-
-    rows = [r for r in await notebook_index.list(store, folder, order="touched")
-            if r["path"] not in loaded]
-    total = len(rows)
-    if not total:
-        return None
-    map_path = f"{folder.rstrip('/')}/map.md" if folder else "map.md"
-    rows.sort(key=lambda r: r["path"] != map_path)       # stable: map.md first
-
-    lines: list[str] = []
-    used = shown = crowded = 0
-    for row in rows:
-        if shown >= max_entries:
-            break
-        line = f"    {row['path']} - {row['summary']}{tag(row['path'])}"
-        if used + len(line) > max_chars:
-            crowded += 1
-            continue
-        lines.append(line)
-        used += len(line)
-        shown += 1
-
-    hidden = max(0, total - shown)
-    where = f"Your notebook, limited to {folder}" if folder else "Your notebook"
-    which = (f"all {total} notes" if shown == total else
-             f"the {shown} notes you changed last, of {total}")
-    head = cfg.substitute(
-        f"{where}: {which}, newest first. Every note "
-        f"without a tag is yours, written by you. The tagged notes are "
-        f"{{{{username}}}}'s or generated:")
-    out = [head, "", *lines, ""]
-    if hidden:
-        out.append(f"{hidden} more {'entry is' if hidden == 1 else 'entries are'} "
-                   f"not shown. notebook__search finds them.")
-    if crowded:
-        out.append(f"{crowded} did not fit in your index budget "
-                   f"({max_chars} characters). Shorter summaries let more of them fit.")
-    return "\n".join(out)
 
 
 NO_SUMMARY = "(no summary yet)"

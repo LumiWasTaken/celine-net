@@ -9,8 +9,7 @@
   makes the next one whole), after a pause here or with an
   unfreeze; else nothing. Its first line is HEAD, as the legend at the top
   of its prompt names it (turns/legend.py). Only in its chats, missions and background
-  jobs, and never with automatic context off (`conversations.auto_context`). The agent's notes
-  come back in their own block, `[your memory]` (skills/recall.py).
+  jobs.
 - The agent's mood: the `moods` rows (append-only), each a word of PAD with a strength;
   `current_mood` decays toward its baseline by real hours (agent.toml). After each
   finished chat turn the `small` role appraises the exchange; `mind__feel` in that turn
@@ -252,7 +251,8 @@ def _ago(seconds: float) -> str:
 def _facts(c: sqlite3.Connection, cid: str, tid: str, mid: str, at: str) -> dict:
     """What the block needs from the database, in one read."""
     from .places import place_of
-    conv = c.execute("SELECT auto_context FROM conversations WHERE id=?", (cid,)).fetchone()
+    if c.execute("SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone() is None:
+        return {"place": "", "exists": False}
     # the model of its last reply before this message: up the tree
     model, pid, hops = None, mid, 0
     while pid and hops < 200:
@@ -276,7 +276,7 @@ def _facts(c: sqlite3.Connection, cid: str, tid: str, mid: str, at: str) -> dict
     # block's report has one)
     from ..turns.message_context import last_report
     last = last_report(c, cid, mid, "$.mind.state")
-    return {"place": place_of(c, cid, tid), "auto": bool(conv[0]) if conv else False,
+    return {"place": place_of(c, cid, tid), "exists": True,
             "model": model, "here": here, "anywhere": anywhere, "last": last}
 
 
@@ -308,7 +308,7 @@ class Mind:
         at = message.get("created_at") or now()
         f = await store.read(lambda c: _facts(c, ctx.conversation_id, ctx.turn_id,
                                               message["id"], at))
-        if not offered("mind", f["place"]) or not f["auto"]:
+        if not f["exists"] or not offered("mind", f["place"]):
             return None
         tz, now_ = zone(cfg), _at(at)
         lines = [HEAD]

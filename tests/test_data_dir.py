@@ -109,8 +109,7 @@ def _tree(data: Path) -> set[str]:
     return out
 
 
-CORE = {"celine.db", "log.db", "notebook/.index.db", "notebook/.placeholders",
-        "notebook/identity.md", "notebook/opinions/README.md", "notebook/curious.md",
+CORE = {"celine.db", "log.db", "notebook/.index.db",
         "settings/context.toml", "settings/features.toml", "keys/*", "logs/celine.log",
         "secrets/push.vapid.key", "blobs/"}
 

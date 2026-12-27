@@ -11,7 +11,7 @@ from ..guard import mark, store as guard_rows
 from ..plans import store as plans
 from ..skills import words
 from ..turns import compactions as comps
-from . import samples, tree
+from . import tree
 from ..core.event_types import (
     LLM_QUEUE,
     MESSAGE_CREATED,
@@ -34,7 +34,7 @@ async def snapshot(store, cid: str, llm=None) -> dict:
         conv = c.execute(
             "SELECT id, title, pinned, trigger_key, active_leaf_id, trim_below, "
             "next_seq - 1 AS seq, created_at, updated_at, agent_of, agent_name, "
-            "access, kind, notebook_folder, archived_at, trashed_at, notes_off "
+            "access, kind, notebook_folder, archived_at, trashed_at "
             "FROM conversations WHERE id=?", (cid,)).fetchone()
         if conv is None:
             raise KeyError(cid)
@@ -56,9 +56,6 @@ async def snapshot(store, cid: str, llm=None) -> dict:
         calls: dict[str, list[dict]] = {}
         runs: dict[str, list[dict]] = {}       # by turn: its runs (skills/words.py)
         for m in messages:
-            if m["role"] == "assistant":         # "Love this" (conversations/samples.py)
-                m["sample"] = c.execute("SELECT 1 FROM kv WHERE k=?",
-                                        (samples.KEY + m["id"],)).fetchone() is not None
             rows = c.execute(
                 "SELECT tc.id, tc.name, tc.arguments, tc.state, tc.display, "
                 "tc.started_at, tc.finished_at, tc.job_id, r.content AS result "
@@ -109,7 +106,7 @@ async def snapshot(store, cid: str, llm=None) -> dict:
             "ORDER BY seq", (cid,))) if d.get("after_message_id") in on_path]
         # Bastet's banners after the messages that made their calls (guard/store.py banners)
         guard = [b for b in guard_rows.banners(c, cid) if b["message_id"] in on_path]
-        return {"conversation": {**dict(conv), "notes_off": json.loads(conv["notes_off"]),
+        return {"conversation": {**dict(conv),
                                  "mission": dict(mission) if mission else None,
                                  "agents": agents,
                                  # the app path that shows it (intercom source_of)

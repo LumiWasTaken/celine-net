@@ -11,7 +11,7 @@ The map of the code and the rules it follows.
 | `web/src/ui/` | the kit: the only code that draws buttons, heads, menus, dialogs, sheets, toasts, fields ([docs/ui/components.md](docs/ui/components.md)) |
 | `tests/` | pytest on fakes; `*_fixtures.py` build data, `data/` holds small files; `-m live` needs a model server |
 | `tools/testdata/` | `make.py` builds a data dir of made-up data, `demo.sh` starts an instance on it with `model_stub.py` as its model server |
-| `config/` | shipped config: `celine.toml`, `llm.toml`, `kb.toml`, `skills.toml`, `mcp.toml`, `context.toml`, `agent/` (the agent's shipped name, pronouns, persona, talk, voice), `guard/` (the guard's persona, talk and judge prompts), `notebook_seed/` (first notes, copied once), `image_presets/`, `music_presets/`, `schedules/`, `searxng/` |
+| `config/` | shipped config: `celine.toml`, `llm.toml`, `kb.toml`, `skills.toml`, `mcp.toml`, `context.toml`, `agent/` (the agent's shipped name, pronouns, persona, talk, voice), `guard/` (the guard's persona, talk and judge prompts), `image_presets/`, `music_presets/`, `schedules/`, `searxng/` |
 | `connectors/discord/` | discord-link, the Discord connector (Python) |
 | `wa-link/` | the WhatsApp connector (Go) |
 | `shellbox/`, `shellbox-manager/` | the agent's Linux container (shellboxd, the coding agent under `agents/`) and its reset |
@@ -29,7 +29,7 @@ The map of the code and the rules it follows.
 | `conversations/` | conversation rows, the message tree, snapshot and replay, routes |
 | `turns/` | one turn: dispatcher, runner, tool chokepoint, context, compaction, titles; `reply.py` the one place that touches a stored reply (citation tokens only); `warm.py` keeps the newest chat ready on its model server |
 | `backends/` | model APIs (openai, anthropic), router, queue, the test model is `tests/fake_backend.py` |
-| `skills/` | the tool registry and the tools without a module of their own; `guides/<skill>.md` the skill guides; `recall.py` what comes back on its own; `notebook_semantic.py` the notebook's optional meaning index (Vector Notebook) |
+| `skills/` | the tool registry and the tools without a module of their own; `guides/<skill>.md` the skill guides; `notebook_semantic.py` the notebook's optional meaning index (Vector Notebook) |
 | `kb/` | knowledge bases: the chat archive, documents, instant and semantic search, the connectors' feed; `identity.py` the three reference shapes (chat, person, message) and the person record, `cards.py` a person as the agent reads them |
 | `settings/` | `var/settings` and `var/secrets`: shapes, validation, `registry.py` (every setting), `features.py` (the feature catalog and probes), `services.py` (box addresses), `prompts.py` (Settings, Advanced, Prompts: the user's edits in var/prompts) |
 | `agent.py`, `prompts.py` | the agent's row: name, pronouns, persona, talk, voice, portrait; `text(__file__, name)` reads a `.md` beside the module that sends it |

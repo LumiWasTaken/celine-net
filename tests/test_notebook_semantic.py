@@ -1,8 +1,7 @@
 """The notebook's semantic index (skills/notebook_semantic.py) and its dense side in
-recall (skills/recall.py) and notebook__search (skills/notebook.py): the canonical cut
-(path, section, chunk), the model that owns the fingerprint, actual widths, incremental
-builds, readiness, secondary failover, and the candidate rules that never let a dense hit
-change eligibility or render new text under an old score."""
+notebook__search (skills/notebook.py): the canonical cut (path, section, chunk), the
+model that owns the fingerprint, actual widths, incremental builds, readiness, secondary
+failover, and hybrid RRF search."""
 from __future__ import annotations
 
 import asyncio
@@ -15,7 +14,7 @@ from celine.conversations import store as conversations
 from celine.kb import embed as embed_mod
 from celine.kb import semantic
 from celine.skills import ToolContext
-from celine.skills import notebook_index, notebook_semantic, recall
+from celine.skills import notebook_index, notebook_semantic
 from celine.skills.notebook import Notebook
 
 pytestmark = pytest.mark.anyio
@@ -90,12 +89,6 @@ async def _rows(store, sql: str, args: tuple = ()) -> list:
     return await store.read(lambda c: [dict(r) for r in c.execute(sql, args)])
 
 
-async def _say(store, cfg, cid, text):
-    from chat_fixtures import user_says
-    mid, tid, _ = await user_says(store, cid, text)
-    return await recall.block(cfg, store, cid, tid, {"id": mid, "content": text})
-
-
 # ---- canonical cut ----------------------------------------------------------------------
 
 def test_the_cut_splits_sections_and_repeated_headings_never_collide():
@@ -149,16 +142,15 @@ async def test_the_feature_off_makes_no_embedding_request(store, cfg, monkeypatc
 
 async def test_an_unready_dense_index_does_not_get_a_query_embedding(
         store, cfg, monkeypatch):
-    await _note(store, cfg, "people/noor.md", "keys: noor\n\nNoor climbs.")
+    await _note(store, cfg, "people/noor.md", "Noor climbs.")
+
     def forbidden(cfg, q, timeout=None):
         raise AssertionError("the dense query must wait for readiness")
     monkeypatch.setattr(notebook_semantic, "query_vector", forbidden)
-    monkeypatch.setattr(recall, "_embed",
-                        lambda cfg, query, texts: (vvec("climb"),
-                                                   [vvec("climb") for _ in texts]))
     cid = await conversations.create(store)
-    text, _ = await _say(store, cfg, cid, "noor")
-    assert "Noor climbs." in text
+    ctx = ToolContext(cid, "t", "x", store, cfg, None)  # type: ignore[arg-type]
+    out = await Notebook(cfg).search(ctx, "noor")
+    assert "people/noor.md" in out.content
 
 
 async def test_the_width_is_taken_from_the_actual_vectors(store, cfg, monkeypatch):
@@ -186,6 +178,7 @@ async def test_a_cancelled_pool_keeps_the_batches_already_committed(
 
     monkeypatch.setattr(notebook_semantic.asyncio, "current_task", lambda: Task())
     save = notebook_semantic._save
+
     def save_and_cancel(c, batch, qs):
         save(c, batch, qs)
         cancelled["value"] = True
@@ -298,42 +291,6 @@ async def test_a_v1_hash_backfill_does_not_touch_the_note(store, cfg):
     assert row["content"] and row["touched_at"] == "old"
 
 
-# ---- dense recall -----------------------------------------------------------------------
-
-async def test_recall_finds_a_note_by_meaning_without_its_keys(store, cfg, monkeypatch):
-    wire(monkeypatch, {"fake": (0.0, 8)}, ["fake"])
-    await _note(store, cfg, "diary/garden.md",
-                "## Tomatoes\nthe tomatoes are ripe this week, sweet ones\n\n## Work\nbakes\n")
-    assert await _build(cfg, store) == 2
-    cid = await conversations.create(store)
-    text, report = await _say(store, cfg, cid, "how are the tomatoes")
-    assert text.startswith(recall.HEAD + " ")
-    assert "### diary/garden.md#Tomatoes (" in text and "ripe this week" in text
-    assert "bakes" not in text
-    states = {c["id"]: c["state"] for c in report["candidates"]}
-    assert states["diary/garden.md#Tomatoes"] == recall.SHOWN
-    assert all(c["key"] is None for c in report["candidates"])
-
-
-async def test_unkeyed_dense_recall_uses_its_conservative_floor(store, cfg, monkeypatch):
-    wire(monkeypatch, {"fake": (0.0, 8)}, ["fake"])
-    await _note(store, cfg, "diary/garden.md", "## Tomatoes\nripe tomatoes")
-    await _build(cfg, store)
-    score = {"value": 0.6}
-    real_dense = notebook_semantic.dense
-    monkeypatch.setattr(notebook_semantic, "dense",
-                        lambda c, qv, folder=None, k=None: [
-                            {**r, "score": score["value"]}
-                            for r in real_dense(c, qv, folder, k)])
-    cid = await conversations.create(store)
-    text, report = await _say(store, cfg, cid, "tomatoes")
-    assert text == "" and report["candidates"][0]["state"] == recall.BELOW
-    score["value"] = 0.7
-    other = await conversations.create(store)
-    text, report = await _say(store, cfg, other, "tomatoes")
-    assert "ripe tomatoes" in text and report["dense_floor"] == 0.675
-
-
 async def test_the_feature_probe_shows_index_progress_and_readiness(store, cfg, monkeypatch):
     wire(monkeypatch, {"fake": (0.0, 8)}, ["fake"])
     services = SimpleNamespace(store=store)
@@ -343,72 +300,6 @@ async def test_the_feature_probe_shows_index_progress_and_readiness(store, cfg, 
     await _build(cfg, store)
     ready = await notebook_semantic.probe(cfg, services)
     assert ready["detail"] == "Ready: 1 section indexed."
-
-
-async def test_a_dense_hit_over_a_keyed_candidate_keeps_its_stored_score_and_is_not_embedded(
-        store, cfg, monkeypatch):
-    wire(monkeypatch, {"fake": (0.0, 8)}, ["fake"])
-    await _note(store, cfg, "people/noor.md",
-                "keys: noor\n\nNoor is a friend.\n\n## Climbing\nNoor climbs weekly.\n")
-    await _build(cfg, store)
-    embedded = []
-    monkeypatch.setattr(notebook_semantic, "embed_texts",
-                        lambda cfg, texts, timeout=None: embedded.append(texts) or [])
-    calls = []
-    real_qv = notebook_semantic.query_vector
-    monkeypatch.setattr(notebook_semantic, "query_vector",
-                        lambda cfg, q, timeout=None: calls.append(q) or real_qv(cfg, q))
-    cid = await conversations.create(store)
-    _, report = await _say(store, cfg, cid, "noor climbing")
-    by_id = {c["id"]: c for c in report["candidates"]}
-    assert by_id["people/noor.md#Climbing"]["source"] == "key+dense"
-    assert by_id["people/noor.md#Climbing"]["score"] is not None
-    assert calls == ["noor climbing"], "the query is embedded once"
-    assert embedded == [], "the covered key candidate is not embedded again"
-
-
-async def test_dense_candidates_never_push_keyed_candidates_past_the_cap(
-        store, cfg, monkeypatch):
-    wire(monkeypatch, {"fake": (0.0, 8)}, ["fake"])
-    for i in range(41):
-        await _note(store, cfg, f"people/n{i}.md", f"keys: noor\n\nNoor fact {i}.")
-    await _note(store, cfg, "diary/garden.md", "## Tomatoes\ntomato tomato tomato")
-    await _build(cfg, store)
-    cid = await conversations.create(store)
-    _, report = await _say(store, cfg, cid, "noor tomato")
-    assert len(report["candidates"]) == recall.CANDIDATES
-    assert all(c["source"] != "dense" for c in report["candidates"]), \
-        "dense-only candidates get only the slots left by the keyed candidates"
-
-
-async def test_one_query_call_when_no_fresh_key_section_is_needed(store, cfg, monkeypatch):
-    wire(monkeypatch, {"fake": (0.0, 8)}, ["fake"])
-    await _note(store, cfg, "people/noor.md", "keys: noor\n\nNoor is a friend.\n")
-    await _build(cfg, store)
-    calls, embedded = [], []
-    real_qv = notebook_semantic.query_vector
-    monkeypatch.setattr(notebook_semantic, "query_vector",
-                        lambda cfg, q, timeout=None: calls.append(q) or real_qv(cfg, q))
-    monkeypatch.setattr(notebook_semantic, "embed_texts",
-                        lambda cfg, texts, timeout=None: embedded.append(texts) or [])
-    cid = await conversations.create(store)
-    await _say(store, cfg, cid, "noor")
-    assert len(calls) == 1 and embedded == []
-
-
-async def test_stale_hydration_never_renders_changed_text_under_an_old_score(store, cfg):
-    await _note(store, cfg, "diary/garden.md", "## Tomatoes\nripe\n")
-    row = notebook_index.cut("## Tomatoes\nripe\n", "diary/garden.md", "a note")[0]
-    x = {"path": "diary/garden.md", "nth": row["nth"], "chunk": row["chunk"],
-         "hash": row["hash"], "summary": "a note"}
-    assert recall._hydrate(cfg.agent.notebook, cfg, x, {})
-    assert x["text"] == "ripe"
-    await _note(store, cfg, "diary/garden.md", "## Tomatoes\nSOMETHING else\n")
-    stale = {"path": "diary/garden.md", "nth": row["nth"], "chunk": row["chunk"],
-             "hash": row["hash"], "summary": "a note"}
-    assert not recall._hydrate(cfg.agent.notebook, cfg, stale, {}), \
-        "the old hash does not match: nothing is rendered"
-    assert stale.get("text") is None
 
 
 # ---- hybrid search ----------------------------------------------------------------------
@@ -428,11 +319,6 @@ async def test_search_fuses_word_hits_with_meaning_hits_and_shows_an_excerpt(
     assert "diary/garden.md" in out.content and "tomato plants need water" in out.content, \
         "the meaning-only hit carries a real excerpt, not an empty body"
     assert "  ## Tomatoes" in out.content
-    # a manual search still finds a load: off note
-    await nb.write(ctx, "lore/hidden.md", "keys: x\nload: off\n\ntomato secret\n", "hidden")
-    await _build(cfg, store)
-    out = await nb.search(ctx, "pizza", 10)
-    assert "lore/hidden.md" in out.content
 
 
 async def test_search_honours_its_limit_with_the_feature_off(store, cfg):

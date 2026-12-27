@@ -160,5 +160,6 @@ async def test_a_context_row_opens_its_text_as_it_goes_out(api):
     assert persona["name"] == "persona" and persona["text"].strip()
     tools = (await api.get(f"/api/conversations/{cid}/context/tools")).json()
     assert tools["text"].strip()
+    assert (await api.get(f"/api/conversations/{cid}/context/notes")).status_code == 404
     assert (await api.get(f"/api/conversations/{cid}/context/nope")).status_code == 404
     assert (await api.get("/api/conversations/nope/context/persona")).status_code == 404

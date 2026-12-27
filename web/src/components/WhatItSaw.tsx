@@ -5,8 +5,7 @@
    with nothing kept is left out; with none kept, one line says so. */
 import { useEffect, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
-import { conversationApi, type Message, type SentRequest } from '../lib/api'
-import { contextApi, type OnItsMind } from '../lib/context'
+import { conversationApi, type Message, type OnItsMind, type SentRequest } from '../lib/api'
 import { count, errorText, num } from '../lib/format'
 import { Button, InlineError, LoadingRow, Sheet, StatusLine, useCopied } from '../ui'
 import './Transcript.css'
@@ -41,7 +40,7 @@ export function WhatItSaw({ conversationId, steps, title, onClose }: {
     })))
       .then(r => { if (live) setData(r) }, e => { if (live) setError(errorText(e)) })
     // a reply with no context block has no On its mind
-    contextApi.ofReply(conversationId, ids.split(' ')[0]!)
+    conversationApi.replyContext(conversationId, ids.split(' ')[0]!)
       .then(r => { if (live) setMind(r.report.mind ?? null) }, () => undefined)
     return () => { live = false }
   }, [conversationId, ids])

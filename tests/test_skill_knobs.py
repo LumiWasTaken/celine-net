@@ -39,7 +39,7 @@ async def test_every_skills_knobs_are_advanced_fields_under_its_label(api):
     assert fields["chat_archive.rerank_floor"]["group"] == "Messages"
     assert fields["web.page_max_mb"]["unit"] == fields["web.pdf_max_mb"]["unit"] == "MB"
     assert {k.partition(".")[0] for k in fields if "." in k} == {
-        "notebook", "past_conversations", "sub_agents", "code", "chat_archive", "web"}
+        "past_conversations", "sub_agents", "code", "chat_archive", "web"}
     assert fields["max_concurrent_turns"]["group"] == "Turns", "the app's own: its own group"
 
 

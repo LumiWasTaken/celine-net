@@ -1,6 +1,6 @@
 """The notebook's semantic index: canonical chunks of the live notes as int8 vectors, so
-recall (skills/recall.py) and notebook__search find a note by what it means, not only by
-its words.
+notebook__search finds a note by what it means as well as by its words when Vector
+Notebook is on.
 
 The note files stay the source of truth. notebook_index.cut writes each note's canonical
 chunk rows (notebook_sections) and its payload hash on every write and reconcile; the
@@ -17,8 +17,7 @@ reaches the index on the next pass.
 Query side: `query_vector` embeds a query with the notebook instruction (kb.toml
 [embeddings] notebook_query_prefix) and quantises it like the index; `dense` scores every
 stored chunk exactly (a few thousand at most) with sqlite-vec's cosine and returns the
-ones whose payload hash still matches its section; `embed_texts` quantises fresh texts
-for the key candidates dense did not cover. The index shape ([embeddings] in
+ones whose payload hash still matches its section. The index shape ([embeddings] in
 config/kb.toml: width, batch) is the index's, but the width is taken from the vectors the
 model actually returns, so a configured 4096 with a 2560-dimensional model works.
 """
@@ -28,7 +27,6 @@ import asyncio
 import json
 import logging
 import sqlite3
-import struct
 from typing import Any
 
 log = logging.getLogger("celine.skills.notebook_semantic")
@@ -144,17 +142,6 @@ def effective_dims(cfg, actual: int) -> int:
 
 # ---- the query side ---------------------------------------------------------------------
 
-def _int8_values(b: bytes) -> list[int]:
-    return list(struct.unpack(f"{len(b)}b", b)) if b else []
-
-
-def score(qv, v) -> float:
-    """Cosine of two quantised vectors, the same measure sqlite-vec scores stored ones
-    with, so stored and fresh candidates compare before memory_floor."""
-    from ..kb.embed import cosine
-    return cosine(_int8_values(qv.int8), _int8_values(v.int8))
-
-
 def query_vector(cfg, q: str, timeout: float | None = QUERY_SECONDS) -> Any:
     """The query as kb/embed.Vec: the notebook instruction (kb.toml
     notebook_query_prefix), cut and quantised to the index width, the model's fingerprint
@@ -164,18 +151,6 @@ def query_vector(cfg, q: str, timeout: float | None = QUERY_SECONDS) -> Any:
     prefix = str(e.s.get("notebook_query_prefix", ""))
     v = e.embed([prefix + q], **({"timeout": timeout} if timeout else {}))[0]
     return semantic.quantize(v, effective_dims(cfg, len(v)), e.fp)
-
-
-def embed_texts(cfg, texts: list[str], timeout: float | None = QUERY_SECONDS) -> list[Any]:
-    """Canonical payloads as quantised vectors of the model that answers now, cut and
-    quantised exactly like the stored ones. SemanticError when none answers."""
-    from ..kb import semantic
-    if not texts:
-        return []
-    e = semantic.query_embedder(cfg)
-    vecs = e.embed_texts(list(texts), **({"timeout": timeout} if timeout else {}))
-    dims = effective_dims(cfg, len(vecs[0]))
-    return [semantic.quantize(v, dims, e.fp) for v in vecs]
 
 
 def dense(conn: sqlite3.Connection, qv, folder: str | None = None,

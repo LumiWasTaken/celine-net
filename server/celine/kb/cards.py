@@ -14,8 +14,8 @@
       other chats they write in, most messages first:
         chat discord:chat:40 Chess server #general (channel), 12 by them, last 2026-10-02
 
-`chat_archive__look_up` returns it, and a turn gets it on its own when the user's message
-names one person (skills/people.py). Sync: it reads the sources.
+`chat_archive__look_up` and `chat_archive__write_person` return it. Sync: it reads the
+sources.
 """
 from __future__ import annotations
 

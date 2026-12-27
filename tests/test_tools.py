@@ -12,7 +12,7 @@ from celine.boot import load
 from celine.core.bus import EventBus
 from celine.skills import Registry, ToolContext
 from celine.skills.gating import is_enabled
-from celine.skills.notebook import Notebook, build_index_fragment
+from celine.skills.notebook import Notebook
 from celine.turns.cancel import Token
 from celine.turns.runner import run_turn
 from celine.turns import store as turns
@@ -119,18 +119,12 @@ async def test_an_override_takes_the_newest_seq_and_a_whole_skill(store, cfg, re
 
 async def test_the_users_files_are_untouchable_and_a_mark_survives_a_restart(store, cfg):
     nb = Notebook(cfg)
-    made = await nb.seed(store)
-    assert {"identity.md", "opinions/README.md", "appearance/body.md"} <= set(made)
-    (cfg.agent.notebook / "appearance/body.md").unlink()
-    assert await nb.seed(store) == [], "a placeholder it deleted stays deleted"
     c = ctx(store, cfg)
-    assert (await nb.write(c, "identity.md", "I am nobody", "x")).is_error
-    assert "I am nobody" not in (cfg.agent.notebook / "identity.md").read_text()
-    assert (await nb.delete(c, "opinions/README.md")).is_error
-    assert (cfg.agent.notebook / "opinions/README.md").exists()
     await nb.write(c, "opinions/tea.md", "meh", "tea")
     await nb.mark(store, "opinions/tea.md", True)
     assert (await nb.write(c, "opinions/tea.md", "x", "x")).is_error
+    assert (await nb.delete(c, "opinions/tea.md")).is_error
+    assert "meh" in (cfg.agent.notebook / "opinions/tea.md").read_text()
     fresh = Notebook(cfg)
     await fresh.load_marks(store)
     assert fresh.owner("opinions/tea.md") == "marked"
@@ -141,7 +135,7 @@ async def test_an_overwritten_or_deleted_note_is_kept_for_the_user(store, cfg):
     c = ctx(store, cfg)
     await nb.write(c, "plans/a.md", "first", "a")
     await nb.write(c, "plans/a.md", "second", "a")
-    assert "plans/a.md" in await build_index_fragment(store, cfg), "its index has it"
+    assert [r["path"] for r in await notebook_index.list(store)] == ["plans/a.md"]
     old = list((cfg.agent.notebook / ".versions/plans/a.md").iterdir())
     assert len(old) == 1 and "first" in old[0].read_text()
     assert not (await nb.delete(c, "plans/a.md")).is_error

@@ -64,11 +64,8 @@ async def notebook_tree(request: Request) -> dict:
     its index keeps of it (null before it has one); a guide in tools/ with `label`, its
     skill's label."""
     ch = _who(request)
-    nb = _notebook_skill(request)
     lines = {r["path"]: r["summary"] for r in await notebook_index.list(store_of(request))
              if r["summary"] and r["summary"] != NO_SUMMARY}
-    if nb is not None:  # a placeholder named after the user lands once there is a name
-        await nb.seed_one(store_of(request))
     root = ch.notebook
 
     def walk(d: Path, rel: str) -> list[dict]:
@@ -249,8 +246,7 @@ class NotebookChange(BaseModel):
 @router.patch("/notebook/entries/{path:path}")
 async def notebook_change(request: Request, path: str, body: NotebookChange) -> dict:
     """{path}: the note or folder moves there, its history and protection along;
-    {protected}: write protection for it on a note (the seeded ones, skills/notebook.py
-    SEEDS, stay). -> {ok, owner}."""
+    {protected}: write protection for it on a note. -> {ok, owner}."""
     _entry_path(path)
     ch = _who(request)
     nb = _notebook_skill(request)
@@ -261,9 +257,6 @@ async def notebook_change(request: Request, path: str, body: NotebookChange) -> 
         _refuse_virtual(path)
         if nb is None:
             raise NotFound("notebook")
-        if nb.owner(path) == "config":
-            raise CelineError("bad_request",
-                              f"{path} is always read-only for {ch.name}.", 400)
         _notebook_path(ch, path)
         await nb.mark(store_of(request), path, body.protected)
     return {"ok": True, "owner": nb.owner(path) if nb is not None else None}

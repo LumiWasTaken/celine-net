@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from test_bastet import OWNER, FakeAsk, _cfg, _never, _search, _shell
+from test_bastet import OWNER, FakeAsk, _cfg, _never, _note_req, _search, _shell
 
 from celine import guard, work
 from celine.backends.base import Done, TextDelta
@@ -32,8 +32,7 @@ AT = "2026-01-05T10:00:00.000+00:00"
 LATER = "2026-01-05T10:10:00.000+00:00"
 LATEST = "2026-01-05T10:20:00.000+00:00"
 GONE = "2026-01-05T10:31:00.000+00:00"
-TURN = {"id": "t1", "conversation_id": "c1",
-        "notes": [{"path": "people/sam.md", "text": NOTE}]}
+TURN = {"id": "t1", "conversation_id": "c1"}
 
 
 async def _stamp(store, at: str) -> None:
@@ -45,7 +44,8 @@ async def _stamp(store, at: str) -> None:
 
 async def _check(store, call, at, *, mode="on", cfg=None, p=0.9, turn=TURN):
     ask = FakeAsk(p)
-    v = await guard.check(turn, call, [], mode=mode, judge=_never, store=store, ask=ask,
+    req = await _note_req(store, cid=turn["conversation_id"])
+    v = await guard.check(turn, call, req, mode=mode, judge=_never, store=store, ask=ask,
                           cfg=cfg or _cfg(mode), at=at)
     await _stamp(store, at)
     return v, ask

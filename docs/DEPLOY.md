@@ -400,8 +400,8 @@ indexed. It needs no provider of its own: with no Embeddings model picked, nothi
 embedded. The first model of the Embeddings role owns the index fingerprint; a later
 endpoint may build or search it only while its vectors match (a failover), and a change on
 the first model rebuilds it. The feature row shows indexing progress and readiness; the
-index is not used until its first full pass finished. Unkeyed automatic recall uses the
-separate `memory_dense_floor` in `var/settings/context.toml`, above the keyed floor.
+index is not used until its first full pass finished. When ready, it powers semantic
+matching in `notebook__search`.
 
 A search query goes (through SearXNG) to the public engines, and `web__read_page` gets
 the page from its server with a User-Agent that names Celine (the app) as a self-hosted

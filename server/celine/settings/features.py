@@ -91,7 +91,7 @@ TIERS = {"core": "Core", "base": "Built-in", "user": "Plugins"}
 # test holds them equal). id, label, about (cfg.substitute fills the names).
 CORE: tuple[tuple[str, str, str], ...] = (
     ("chat", "Chat", "Chats with {{name}}, with branches, files and images."),
-    ("notebook", "Notebook", "{{name}}'s own notes, kept as files and carried into every chat."),
+    ("notebook", "Notebook", "{{name}}'s own notes, kept as files in a folder of its own."),
     ("mind", "Mood and thoughts", "How {{name}} feels and what {{name}} thinks between chats."),
     ("plan", "Plan", "The steps of a bigger task, pinned at the top of its chat."),
     ("intercom", "Intercom", "Messages between you, {{name}}, missions and sub-agents, and reminders."),
@@ -172,7 +172,7 @@ BASE: tuple[Feature, ...] = (
             "Turn it off if you have no documents for {{name}} to read.",
             skills=("user_documents",), places=("documents",), kbs=("documents",)),
     Feature("vector_notebook", "Vector Notebook", "Turns on once an Embeddings model is picked.",
-            "Finds {{name}}'s notes by meaning and recalls useful sections without a matching key.",
+            "Finds {{name}}'s notes by meaning when searching the notebook.",
             "Turn it off if note text should stay out of embedding requests or no background indexing should run.",
             probe="celine.skills.notebook_semantic:probe", start_on=False,
             warn="Live note sections are sent to the configured Embeddings model, and their vectors are stored on this machine. Version history and deleted notes are not indexed."),

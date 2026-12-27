@@ -14,7 +14,7 @@ from celine.conversations import store as conversations
 from celine.core.services import Services
 from celine.api import commands
 from celine.boot import load
-from celine.core.store import Store, attach
+from celine.core.store import Store
 
 
 @pytest.fixture
@@ -109,19 +109,7 @@ def test_what_the_agent_sees_is_measured_without_a_model_call(db_path, cfg, monk
 
     from celine.errors import install_error_handler
     from celine.conversations import api as conversations_api
-    import sqlite3
     cid = _seed(db_path, 2)
-    nb = cfg.agent.notebook
-    (nb / "voice").mkdir(parents=True, exist_ok=True)
-    (nb / "voice" / "style.md").write_text("load: always\n\nshort lines")
-    (nb / "voice" / "old.md").write_text("load: off\n\nold voice")
-    (nb / "voice" / "draft.md").write_text("by need")
-    with sqlite3.connect(db_path) as db:
-        attach(db, db_path)
-        db.executemany("INSERT INTO notebook_index(path, summary, bytes, "
-                       "touched_at, created_at) VALUES(?, 's', 1, 't', 't')",
-                       [("voice/style.md",), ("voice/old.md",), ("voice/draft.md",)])
-        db.execute("UPDATE conversations SET notes_off='[\"voice/draft.md\"]'")
     model = Model(window=65_536)
 
     @asynccontextmanager
@@ -146,12 +134,9 @@ def test_what_the_agent_sees_is_measured_without_a_model_call(db_path, cfg, monk
         assert c.get("/api/conversations/nope/context").status_code == 404
     assert got["window"] == 65_536 and got["tools"] >= 1
     blocks = {b["name"]: b for b in got["blocks"]}
-    assert list(blocks) == ["persona", "talk", "about", "notes", "tools", "history"]
+    assert list(blocks) == ["persona", "talk", "about", "tools", "history"]
     assert "bytes" not in blocks["persona"]
     assert blocks["persona"]["tokens"] > 0 and blocks["history"]["tokens"] > 0
     assert blocks["tools"]["tokens"] > 0
-    assert {n["path"]: (n["state"], n["why"]) for n in got["notes"]} == {
-        "voice/draft.md": ("off", "left out in this chat"),
-        "voice/style.md": ("included", "")}
 
     assert model.calls == [], "no model call"

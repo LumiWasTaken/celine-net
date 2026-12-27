@@ -43,9 +43,9 @@ def _fresh():
 def test_compaction_input_does_not_call_dynamic_app_context_user_text():
     item = context._Item(0, {"id": "m", "role": "user", "content": "my question",
                              "turn_id": "t", "created_at": "", "intercom": None,
-                             "context": "[your memory]\na recalled note"}, [], None,
+                             "context": "[your mind]\nmood: calm."}, [], None,
                          user="Joe")
-    assert "[your memory]" in item.content and item.content.startswith("<system-reminder>\n"), \
+    assert "[your mind]" in item.content and item.content.startswith("<system-reminder>\n"), \
         "the live request carries its context fenced ahead of the user's text"
     summary_input = item.as_dict()
     assert summary_input["content"] == "my question"

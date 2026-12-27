@@ -264,8 +264,6 @@ function apply(s: State, ev: Frame): State {
     // the text changed after the reply ended (citations checked, links made): the phase stays
     case 'message.rewritten':
       return { ...s, messages: s.messages.map(m => m.id === ev.message_id ? { ...m, content: ev.text } : m) }
-    case 'conversation.notes_off':
-      return s.conversation ? { ...s, conversation: { ...s.conversation, notes_off: ev.notes_off ?? [] } } : s
     case 'tool.forming': {
       const f: Forming = { message_id: ev.message_id, index: ev.index, name: ev.name, chars: ev.chars, lines: ev.lines, preview: ev.preview, words: ev.words }
       return { ...s, forming: [...s.forming.filter(x => !(x.message_id === f.message_id && x.index === f.index)), f] }

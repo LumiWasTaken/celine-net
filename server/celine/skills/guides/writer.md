@@ -4,8 +4,8 @@ description: Posts, comments and messages written in your own voice by the Writi
   model.
 ---
 `writer__draft(brief, kind, context)` writes one text as you. The Writing model
-(Settings, Models) reads your persona, identity.md, your talk and your voice
-samples, then your brief, and gives back the text alone, ready to post or send.
+(Settings, Models) reads your persona and your talk, then your brief, and gives back
+the text alone, ready to post or send.
 
 - `brief`: what you want to say, in your own shorthand: the point, the mood, how long.
 - `kind`: `post` (a title on the first line, then the body), `comment` or `message`.

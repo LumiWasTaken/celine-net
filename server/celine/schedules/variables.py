@@ -2,8 +2,6 @@
 when its run starts, each only when the prompt names it:
 
 - {{mood}}: its mood now (skills/mind.mood_line);
-- {{on_mind}}: the notes whose `keys:` come up in its last thoughts and its last
-  exchange with {{username}} (turns/loads.key_in), each with its summary;
 - {{tool_failures}}: per tool, the calls that failed that night: how many, the first
   error, the conversations (a digest instead of every transcript);
 - {{voice_counts}}: its chat replies of the last 7 days against {{username}}'s
@@ -18,7 +16,6 @@ import re
 import sqlite3
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 from statistics import median
 
 from ..core.ids import iso
@@ -27,8 +24,6 @@ from . import NONE, night_start
 DAYS = 7                       # the voice counts' window
 TOP = 20                       # phrases it uses far more than the user
 ERROR_CHARS = 200              # of the first error text
-THOUGHTS = 5                   # its last thoughts {{on_mind}} looks in
-ON_MIND = 8                    # the most notes {{on_mind}} names
 SHORT = re.compile(r"\b(short|shorter|brief|briefly|tl;?dr|kurz)\b", re.I)
 # a message the user wrote: typed here, or sent from the composer through the intercom
 FROM_USER = ("m.role = 'user' AND (m.author = 'user' OR m.intercom_id IN "
@@ -45,8 +40,6 @@ async def extras(app, text: str, night: date,
     if "{{mood}}" in text:
         from ..skills import mind
         out["mood"] = mind.mood_line(app) or NONE
-    if "{{on_mind}}" in text:
-        out["on_mind"] = await on_mind(app)
     if "{{tool_failures}}" in text:
         out["tool_failures"] = await store.read(
             lambda c: tool_failures(c, night, zone(cfg)))
@@ -54,53 +47,6 @@ async def extras(app, text: str, night: date,
         voice = cfg.agent.voice if getattr(cfg, "agent", None) else {}
         out["voice_counts"] = await store.read(lambda c: voice_counts(c, now, voice))
     return out
-
-
-# ---- on_mind ----------------------------------------------------------------------------
-
-def last_thoughts(root: Path | None, n: int = THOUGHTS) -> list[str]:
-    """The agent's last `n` thought lines, from the newest thoughts/<date>.md notes."""
-    if root is None or not (root / "thoughts").is_dir():
-        return []
-    lines: list[str] = []
-    for p in sorted((root / "thoughts").glob("*.md"), reverse=True):
-        lines = [ln for ln in p.read_text(errors="replace").splitlines()
-                 if ln.startswith("- ")] + lines
-        if len(lines) >= n:
-            break
-    return lines[-n:]
-
-
-def last_exchange(c: sqlite3.Connection) -> list[str]:
-    """The newest message the user wrote it in a chat, and its newest reply there; a
-    locked chat (conversations/store.locked) is left out."""
-    from ..conversations.store import locked_sql
-    out = []
-    for where in (FROM_USER, "m.role = 'assistant' AND m.author = 'model'"):
-        r = c.execute(
-            "SELECT m.content FROM messages m JOIN conversations c ON c.id = "
-            f"m.conversation_id WHERE c.kind = 'chat' AND {where} AND "
-            f"m.content != '' AND NOT {locked_sql()} "
-            "ORDER BY m.created_at DESC LIMIT 1").fetchone()
-        if r:
-            out.append(r[0][:600])
-    return out
-
-
-async def on_mind(app) -> str:
-    """The notes its last thoughts and its last exchange name a key of, the most
-    recently touched ON_MIND."""
-    from ..skills import notebook_index
-    from ..skills.notebook import recall_keys
-    from ..turns.loads import key_in
-    root = app.cfg.agent.notebook if getattr(app.cfg, "agent", None) else None
-    said = "\n".join([*last_thoughts(root), *await app.store.read(last_exchange)])
-    if root is None or not said.strip():
-        return NONE
-    user = (getattr(app.cfg, "user", "") or "").lower()
-    hits = [r for r in await notebook_index.list(app.store, order="touched")
-            if key_in(said, recall_keys(root, r["path"], user))]
-    return "\n".join(f"- {r['path']}: {r['summary']}" for r in hits[:ON_MIND]) or NONE
 
 
 # ---- tool_failures ---------------------------------------------------------------------

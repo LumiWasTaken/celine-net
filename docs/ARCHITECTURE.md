@@ -149,8 +149,7 @@ Advanced shows the app's own first and then one section per group. They are read
 with `cfg.r("web.results")`. `general.toml` keeps them in a table per skill (`[web]
 results = 10`, `section_to_file`), and `validate` reads a table back as its dotted keys,
 refuses an unknown knob of a skill that is there and drops the table of a skill that is
-gone. Sizes are in MB (1024 * 1024 bytes). The knobs: `notebook.index_max_entries`,
-`notebook.index_max_chars`; `past_conversations.max_results`, `snippet_chars`;
+gone. Sizes are in MB (1024 * 1024 bytes). The knobs: `past_conversations.max_results`, `snippet_chars`;
 `sub_agents.max_running`, `cli_minutes`; `code.poll_seconds`, `result_chars`;
 `chat_archive.search_max_tokens`, `search_max_tokens_all`, `candidates`, `rerank_floor`,
 `episode_gap_minutes`, `session_max_tokens`, `period_max_tokens`, `max_tokens_cap`,
@@ -388,10 +387,9 @@ event. Calls record what the tool was (`tool_calls.mutating`, `mode`).
 2. Build the system prompt (`turns/prompt.py`): its persona, who it is talking to, where
    it is, how it talks (`talk`), the skill index and the core skills' fragments. The
    user message the turn answers gets the turn's tail once (`prompt.tail_parts`: the
-   date, the time, its plan, what is off or down, the skills' live state, the notes it
-   always carries). A request sends the date, the notebook's index and each note where
-   they differ from the tail before in view (`context.tail_wire`), so a note the agent
-   writes costs that note once and the system prompt stays as it is.
+   date, the time, its plan, what is down, and the core skills' live state). A request
+   sends the date where it differs from the tail before in view (`context.tail_wire`),
+   so the system prompt stays as it is.
    `/compact` and `/usage` build the same prompt (`prompt.request_parts`). Then the request, through the context
    builder (`turns/context.py`, below): old tool results may go as stubs and older turns
    as a summary.
@@ -503,24 +501,8 @@ differs from the last whole block on this branch, none is in its view (a compact
 lies between), the last message here is over an hour old, or
 an unfreeze; then it goes whole.
 
-The agent's memory block, before it in the same stored row, first line `[your memory]`
-(`skills/recall.py`): the sections of eligible notes, graded by the cosine similarity of
-their embedding to the talk's. A note whose `keys:` line comes up in the message or its
-last reply is always a candidate; with Vector Notebook on (`settings/features.py`) and its
-index ready under the same model, stored note sections are a second source, so a note can
-come back by meaning without a key. Keyed sections must reach `memory_floor`; an unkeyed
-dense section must reach the more conservative `memory_dense_floor`, since it has no
-explicit key supporting it. Only a section over its floor comes back,
-best first, at most `memory_sections` in `memory_tokens` tokens
-(`var/settings/context.toml`); each entry is `### path#heading (last changed)` and no
-score is shown. Not for a note it carries in full or with `load: off`, nor a section shown
-on this branch since the last compaction unless it changed. An embedding model that does
-not answer falls back to the keyed lexical memory, never an error in the prompt. The report
-(`report.notebook`) keeps the query and every candidate with its score and state.
-
 What the build decides is kept per conversation: the aging mark (`context_state`:
-`aged_through`, `turns`) and the summaries (`compactions`). The tail (rebuilt every
-turn, never stored) goes after the last user-role message.
+`aged_through`, `turns`) and the summaries (`compactions`).
 
 Every user-role message goes on the wire with its time first: the line `[Fri 2 Oct
 01:40]` (`context.time_line`), then the header rendered from its intercom row
@@ -528,8 +510,8 @@ Every user-role message goes on the wire with its time first: the line `[Fri 2 O
 (shell__run) ended]`, nothing for the user's own message), then the content.
 
 **One mark for what the app adds.** Everything the app puts into what it reads is a line
-in square brackets: the send time, the intercom headers, `[your mind]`, `[your memory]`,
-`[your notes]`, shortened and cut results (`[earlier result, shortened to save room]`,
+in square brackets: the send time, the intercom headers, `[your mind]`,
+shortened and cut results (`[earlier result, shortened to save room]`,
 `[cut: ...]`) and a screen. The one exception is
 outside text inside `<outside>` tags while Bastet is on. The legend under its persona
 (`turns/legend.py`) names each mark; `tests/test_self.py` checks it names the marks the
@@ -550,12 +532,9 @@ of the loaded model's window:
 
 `GET /api/conversations/{cid}/context` ("what it sees") builds the next request the
 same way, without a model call, and measures it in tokens with the same estimate:
-`{window, shares: {notes, tools}, blocks: [{name, tokens}], notes: [{path, tokens,
-state, why}], loaded: {notes: [{path, since}], skills: [{name, since}]}, tools}`.
-`loaded` is what it carries now, each with the turns since a turn touched it. The blocks,
-in order: `persona`, `talk`, `about`, `notes`, `tools` (the skill index, fragments and
-tool schemas) and `history` (`conversations/api.py BLOCKS`). `notes` are the
-notes it carries or would: `included`, `left_out` (over the share) or `off`, each with why.
+`{window, blocks: [{name, tokens}], tools}`. The blocks,
+in order: `persona`, `talk`, `about`, `tools` (the skill index, fragments and
+tool schemas) and `history` (`conversations/api.py BLOCKS`).
 
 Automatic summaries (not `/compact`, not emergency) are skipped when they would save
 less than 4,000 tokens. The aging mark only moves forward and is ignored while its
@@ -971,16 +950,7 @@ runs on the `tasks` role (a run on its schedule's role, `settings/roles.py`) and
 instructions from its kind, never how it talks.
 
 **What it carries** (`turns/loads.py` `select`, at every turn start and for /usage,
-/compact and the Context tab): the notes it always carries and the skills offered here.
-- Notes: a note whose head has `load: always` and the notes on the user,
-  `people/{{username}}*`. One over 1.5 KB (`loads.ALWAYS_MAX`) carries its head lines and
-  the lines it marked with `!!`, then `rest via notebook__read(path="...")`. Never: a
-  note whose head says `load: off`, a note the user left out here
-  (`conversations.notes_off`), anything outside a sub-agent's folder. Any other note
-  comes back as the result of `notebook__read`, which ages like any other result
-  (`compact.stub`); a note whose `keys:` head line comes up in the talk brings its
-  matching sections under `[your memory]`.
-- Skills: every skill offered here with a tool on.
+/compact and the Context tab): the skills offered here with a tool on.
 
 **The system prompt** holds nothing that changes from turn to turn, so the start of
 every request is the bytes of the one before: the persona, the legend of the app's
@@ -989,16 +959,14 @@ it is** (`conversations/here.py` `where`, from ids: its kind and address, the pl
 device its tools run on, its model role, who started it, who it reports to and its depth
 in the chain of agents), its `talk`, the **skill index** (`Registry.index`: one line per skill offered here,
 the core ones marked `[core]`), then each core skill's fragment (`prompt_fragment`: what
-holds for the whole conversation, such as a mission's Instructions or the notebook's
-`identity.md`) and the sub_agents
+holds for the whole conversation, such as a mission's Instructions) and the sub_agents
 fragment.
 
 **The tail** of a turn (`prompt.tail_text`): the date and the time now, the fallback
 line, the other conversations working now (`here.busy`), its plan, the skills it
-cannot use now (`prompt.unusable`) and the ones it keeps notes on, and each core skill's
+cannot use now (`prompt.unusable`), and each core skill's
 live state (`tail_part`: the intercom's thread, announcements, scheduled messages and
-sub-agents, a mission's time limit, status and delivery, a sub-agent's report room, the
-notebook's index). It is written once on the user
+sub-agents, a mission's time limit, status and delivery, a sub-agent's report room). It is written once on the user
 message the turn answers (`message_context.tail`, `message_context.put_tail`) and sent
 after that message's context block in every later request (`context._Item`), so it never
 moves; a later turn on the same message (a Continue, a restart) sends the same bytes.
@@ -1093,24 +1061,19 @@ every anchor is checked before anything changes, a stale one refuses the call),
 index is `notebook_index` and `notebook_fts` in `var/notebook/.index.db`, beside the
 optional semantic index (`notebook_sections`, `notebook_vecs`, `notebook_meta`:
 skills/notebook_semantic.py, on with the Vector Notebook feature).
-Line 1 of every note is a `Last changed:` line the code keeps up to date. The index
-goes into the tail of every turn (`tail_part`, `build_index_fragment`), never the system
-prompt, since it changes as it writes: `map.md` first, up to `notebook.index_max_entries`
-entries within `notebook.index_max_chars` (Settings, Advanced). `tools/` in the notebook browser is generated from the
-registry on each read (`skills/toolsdoc.py`) and is not in its notebook.
+Line 1 of every note is a `Last changed:` line the code keeps up to date, and an
+optional `class:` head line sets its privacy class for Bastet (`public`, `informal`,
+`nsfw`, `sensitive`). Notes are pulled on demand through `notebook__list`,
+`notebook__search` and `notebook__read`. `tools/` in the notebook browser is generated
+from the registry on each read (`skills/toolsdoc.py`) and is not in its notebook.
 
-Placeholders are created once (marker `.placeholders`): `appearance/*.md` and
-`opinions/{{username}}.md`, all its own. Any other file can be protected from the browser's
-right-click menu; those marks live in `kv` under `notebook_protected` and count like the
-config list for its `write` and `delete`.
+Any note can be marked read-only for the agent from the browser's right-click menu;
+those marks live in `kv` under `notebook_protected` and refuse its `write`, `edit`,
+`move` and `delete`.
 
 Every notebook tool speaks to it in the second person and says whose file is whose:
-`list`, `search` and the index suffix your files with `[{{username}}'s, you can read it,
-not change it]` and the generated folder with `[generated, read-only]`. Three files are
-yours, `SEEDS` in `skills/notebook.py`: `identity.md`, `opinions/README.md`,
-`appearance/README.md`. They are written once at startup from `config/notebook_seed/`
-when missing, and its `write` and `delete` refuse them. `identity.md` goes into every
-system prompt in full (the skill's `prompt_fragment`).
+`list` and `search` suffix your protected files with `[{{username}}'s, you can read it,
+not change it]` and the generated folder with `[generated, read-only]`.
 
 `shell` (`skills/shell.py`, guide `guides/shell.md`, on demand): its terminals in its
 shellbox (`shellbox/shellboxd.py`, DEPLOY.md "Shellbox"), reached at the address in
@@ -1339,8 +1302,7 @@ sign-bit vectors).
   person beyond their accounts is in `celine.db`: `identities` (name of a same person,
   `relation`, `aliases`), `identity_members` (the accounts), `person_notes` (notes by the
   user or the agent; a changed note stays as a replaced row). `kb/cards.py` renders the
-  whole person for `chat_archive__look_up`, and for a user message that names them
-  (`[people named]`, the archive skill's `message_context`).
+  whole person for `chat_archive__look_up` and `chat_archive__write_person`.
 - `chats.message_count`, `first_ts`, `last_ts`, `last_message_id` are refreshed for the
   chats a write touched, when it closes.
 - Paging is by `(ts, id)` row values, both directions and `around`.
@@ -1598,7 +1560,7 @@ night, never from the clock (`schedules.fill`): `{{date}}` (for a `daytime` sche
 calendar date of its slot), `{{day_before}}`,
 `{{weekday}}`, `{{result:<schedule>}}` (that schedule's answer of the same night), the
 agent's `{{name}}` and `{{pronouns}}`, and `{{username}}`. When the run starts, `schedules/variables.py` fills
-`{{mood}}`, `{{on_mind}}`, `{{tool_failures}}` and `{{voice_counts}}`.
+`{{mood}}`, `{{tool_failures}}` and `{{voice_counts}}`.
 
 **Runs** (table `runs`): one schedule at one slot, its planned time (UTC); `night` is the
 night of the slot (`night_of`: before 12:00 in the app's zone belongs to that date's
@@ -1872,7 +1834,7 @@ is in docs/DEPLOY.md.
 | `POST /conversations/{id}/branch` | Branch from here: `{message_id}` -> `{id, title}`, a new chat of the same settings with every message of the path up to and including that one |
 | `GET /conversations/{id}/export` | Export: the path as a Markdown download |
 | `GET /agent/mood` | its mood next to its name: `{mood: {text, set_at} | null}`; it sets it with `mind__set_status(text)` |
-| `PATCH /conversations/{id}` | `{title?, pinned?, notes_off?}`; any other key is a 400 (the kind is fixed at creation) |
+| `PATCH /conversations/{id}` | `{title?, pinned?}`; any other key is a 400 (the kind is fixed at creation) |
 | `POST /conversations/{id}/archive`, `POST /conversations/{id}/unarchive` | the conversation and its sub-agents leave the list (or come back), nothing is removed and its search still finds it; `{archived_at}` |
 | `POST /bulk-actions` | one action on many |
 | `DELETE /conversations/{id}`, `POST /conversations/{id}/restore` | the user's delete: the conversation (any kind) and its sub-agents are trashed (`trashed_at`), nothing is removed; 409 `busy` like archive |
@@ -1886,7 +1848,6 @@ is in docs/DEPLOY.md.
 | `POST /conversations/{id}/messages/{mid}/versions` | `{text}`: a new version of the message (The message tree), the active leaf; `{message_id, turn_id, seq}`, `turn_id` null for its reply (no turn runs) |
 | `POST /conversations/{id}/messages/{mid}/continue` | its finished reply at the active leaf carried on as a new version (The message tree), which keeps the reply's time |
 | `POST /conversations/{id}/impersonate` | `{start?}`: the user's next message as the chat role writes it, beginning with what they typed (`start`), one request with thinking off |
-| `PUT\|DELETE /conversations/{id}/messages/{mid}/voice-sample` | More like this: its reply as a voice sample in its note `samples.md` |
 | `PUT /conversations/{id}/active-version` | `{message_id}`, moves the pointer |
 | `GET /conversations/{id}/messages/{mid}/siblings` | |
 | `DELETE /conversations/{id}/messages/{mid}` | the user's delete, in every conversation kind: the message and every message after it in its branch, for good; `{message_ids, active_leaf_id}` |

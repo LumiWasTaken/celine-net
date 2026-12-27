@@ -44,7 +44,7 @@ app is served (host, port, login, the data folder) and is read at start.
 
 Below the app's own, each skill's numbers have a section under the skill's name: Web
 (search results, time limits, the largest page and PDF in MB), Messages (result lengths,
-reranking), Notebook (the index in every prompt), Past chats, Code, Sub-agents.
+reranking), Past chats, Code, Sub-agents.
 Each skill declares them beside its code, so a skill you remove takes its section with
 it. `general.toml` keeps them in a table per skill:
 
@@ -82,15 +82,14 @@ or press New schedule on the Routines page.
 
 The prompt, reviewer file and note can use `{{date}}`, `{{day_before}}`, `{{weekday}}`,
 `{{username}}`, `{{name}}`, the pronouns, `{{result:<routine>}}` (another routine's
-result from the same day) and `{{mood}}`, `{{on_mind}}`, `{{tool_failures}}`,
+result from the same day) and `{{mood}}`, `{{tool_failures}}`,
 `{{voice_counts}}`. How many days of nightly backups are kept is set in Settings,
 Advanced, Backups kept (default 7).
 
 ## Texts the model reads
 
 You edit each text a model reads in the place where it is used. The agent's persona, Example lines and Banned words
-are on the agent's page; a routine's prompt is on the Routines page; its seeded notes
-(`config/notebook_seed/`, copied once) are in its notebook from then on; Bastet's persona,
+are on the agent's page; a routine's prompt is on the Routines page; Bastet's persona,
 its replies to your agent and its messages to you are on Settings, Guard (each with History; the
 shipped `config/guard/bastet.md`, `talk.md` and `note.md` are their defaults, Use the default
 goes back to them). Everything else a model reads (Bastet's check prompts in

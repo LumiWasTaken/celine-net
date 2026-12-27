@@ -834,19 +834,19 @@ class Gen:
         stamp = (self.now.astimezone(self.tz) - timedelta(minutes=20)).strftime("%Y-%m-%d %H:%M")
         today = self.now.astimezone(self.tz).date().isoformat()
         notes = {
-            "map.md": ("what is where", "load: always\nclass: public\n\n# Map\n\n- people/: "
+            "map.md": ("what is where", "class: public\n\n# Map\n\n- people/: "
                        "Glorpi and friends\n- plans/: what is coming up\n- diary/: my days\n"),
-            "todo.md": ("open things", "load: always\nclass: informal\n\n- [ ] weather on "
+            "todo.md": ("open things", "class: informal\n\n- [ ] weather on "
                         "Friday\n- [x] backup script\n- [ ] restaurants for Lisbon\n"),
-            "people/glorpi.md": ("Glorpi: hikes, backups, Lisbon trip", "keys: glorpi\nclass: "
+            "people/glorpi.md": ("Glorpi: hikes, backups, Lisbon trip", "class: "
                                 "informal\n\n## Likes\nLong walks, board games on Fridays.\n\n"
                                 "## Projects\nThe backup script, the trip photos.\n"),
-            "people/mara.md": ("Mara: climbing partner", "keys: mara, climbing, bouldering\n"
+            "people/mara.md": ("Mara: climbing partner",
                                "class: informal\n\n## Climbing\nBouldering on Tuesdays.\n"),
-            "people/ines.md": ("Ines: Lisbon tips, the Belem bakery", "keys: ines, lisbon\n"
+            "people/ines.md": ("Ines: Lisbon tips, the Belem bakery",
                                "class: informal\n\n## Lisbon\nThe bakery in Belem, go early.\n"),
             "plans/saturday-hike.md": ("Saturday: Lake Loop, start 10:00",
-                                       "keys: hike, saturday\n\nLake Loop Trail, 12 km. "
+                                       "Lake Loop Trail, 12 km. "
                                        "Start before 10.\n"),
             f"diary/{today}-day.md": ("today: backup fixed, hike planned",
                                       "class: informal\n\nFixed the backup with Glorpi. "

@@ -458,13 +458,9 @@ class SubAgents:
         await announce(self.app, sub)
 
     async def _settings(self, store, parent: str, sub: str, model: str | None = None) -> None:
-        """Its model (begin's one, _model), the
-        parent's automatic context switch (api/context.py) and the parent's tool
-        switches, so a tool that is off in the parent conversation is off for its
-        sub-agents too."""
+        """Its model (begin's one, _model) and the parent's tool switches, so a tool
+        that is off in the parent conversation is off for its sub-agents too."""
         from ..settings import conversations as conv
-        from ..conversations.store import inherit_auto_context
-        await store.write(lambda c: inherit_auto_context(c, parent, sub))
         clean = {"model": model} if model else {}
         tools = await overrides_for(store, parent)
         if tools:

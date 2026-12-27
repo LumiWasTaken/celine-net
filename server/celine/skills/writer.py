@@ -1,7 +1,6 @@
 """The agent's words in its own voice (writer__draft): one request on the writer role (Settings,
-Models, Writing) with who it is (its persona, identity.md), how it talks (its talk,
-agent.py, and the "Love this" samples: conversations/samples.py), its brief
-and what it answers; the text alone comes back.
+Models, Writing) with who it is (its persona), how it talks (its talk, agent.py), its
+brief and what it answers; the text alone comes back.
 
 It runs in its turn on exactly the role's first model: when that model fails, the call
 fails with its error, no other model is tried. Thinking off (a model that cannot stop
@@ -19,7 +18,6 @@ from ..backends.queue import Priority
 from ..settings.thinking import OFF
 from ..turns.compact import complete
 from . import ToolContext, ToolResult, guide, tool, described
-from .notebook import carried_text, read_note
 
 ROLE = "writer"
 KINDS = {"post": "a post: its title on the first line, a blank line, then the body",
@@ -29,21 +27,14 @@ KINDS = {"post": "a post: its title on the first line, a blank line, then the bo
 
 
 def voice_notes(cfg) -> list[tuple[str, str]]:
-    """How it talks: its talk, then it "Love this" samples when it has any."""
-    from ..conversations.samples import PATH
-    out = [("how you talk", cfg.agent.talk_text)]
-    if samples := carried_text(read_note(cfg.agent.notebook, PATH) or ""):
-        out.append((PATH, samples))
-    return out
+    """How it talks: its talk."""
+    return [("how you talk", cfg.agent.talk_text)]
 
 
 def messages(cfg, brief: str, kind: str, context: str) -> list[dict]:
-    """The request: its persona, identity.md, its talk and samples in the system prompt, the
-    brief and its context as the user message."""
-    root = cfg.agent.notebook
+    """The request: its persona and its talk in the system prompt, the brief and its
+    context as the user message."""
     parts = [prompts.fill(cfg, __file__, "writer.md"), cfg.substitute(cfg.agent.persona).strip()]
-    if identity := read_note(root, "identity.md"):
-        parts.append("identity.md:\n" + cfg.substitute(identity))
     parts += [f"### {rel}\n{cfg.substitute(text)}" for rel, text in voice_notes(cfg)]
     ask = prompts.text(__file__, "writer_ask.md").strip().replace(
         "{{kind}}", KINDS[kind]).replace("{{brief}}", brief.strip())

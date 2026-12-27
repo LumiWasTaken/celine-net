@@ -735,10 +735,9 @@ async def branch(store, cid: str, message_id: str) -> dict | None:
         new, ts = new_id(), now()
         title = f"Branch of {src['title']}" if src["title"] else "Branch"
         c.execute(
-            "INSERT INTO conversations(id, title, kind, model_id, thinking, notes_off, "
-            "auto_context, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?)",
-            (new, title[:200], "chat", src["model_id"], src["thinking"],
-             src["notes_off"], src["auto_context"], ts, ts))
+            "INSERT INTO conversations(id, title, kind, model_id, thinking, "
+            "created_at, updated_at) VALUES(?,?,?,?,?,?,?)",
+            (new, title[:200], "chat", src["model_id"], src["thinking"], ts, ts))
         parent = None
         for m in kept:
             mid = new_id()

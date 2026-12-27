@@ -37,8 +37,6 @@ export type Mission = {
   steps: MissionStep[]
   /** the number of the step it is at, 1 for the first; null before it starts one */
   step: number | null
-  /** notes and tools loaded by need (the automatic context switch) */
-  auto_context: boolean
   trashed_at?: string | null
   archived_at?: string | null
   created_at: string
@@ -88,7 +86,7 @@ export const isMissionEvent = (ev: { type: string }) =>
   || ev.type === 'conversation.title' || ev.type === 'conversation.deleted'
   || ev.type === 'conversation.restored' || ev.type === 'conversation.purged'
   || ev.type === 'conversation.archived' || ev.type === 'conversation.unarchived'
-  || ev.type === 'conversation.auto_context' || ev.type === 'approvals.changed'
+  || ev.type === 'approvals.changed'
 
 /** a mission still at work: active or waiting for you */
 export const isOpen = (status: string | null | undefined) => status === 'active' || status === 'needs_you'

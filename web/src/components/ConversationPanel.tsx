@@ -6,8 +6,7 @@
      Tools    Bastet for this chat (a switch, PATCH settings `guard`), then a block per
               skill with its switch, folding open to its tools' switches (ToolList)
      Pages    its pages and documents (ArtifactPanel)
-     Context  what the next request holds, per block; its notes, each with a switch (PATCH
-              notes_off); the tools it has loaded, each with its x; Add loads one by hand
+     Context  what the next request holds, per block
      Sub-agents  (its icon, the word its tip) while the conversation's chain has any: the tree under its top (GET
               /conversations/{id}/sub-agents), each with its state, model, tokens and
               time; a row opens its conversation
@@ -18,18 +17,16 @@
 
    `ModelRow` is the model alone with a button that opens the chooser, for the heads of
    places that talk without this panel (a mission). */
-import { useEffect, useRef, useState } from 'react'
+import { useState } from 'react'
 import { ArrowLeftRight, Bot } from 'lucide-react'
 import { conversationApi, request, type ContextView, type Job, type NewConversationSettings } from '../lib/api'
-import { AUTO_CONTEXT, AUTO_CONTEXT_TIP, contextApi } from '../lib/context'
-import { duration, errorText, num } from '../lib/format'
+import { duration, num } from '../lib/format'
 import { agentsApi, type TreeAgent } from '../lib/agents'
 import { toneOf } from '../lib/states'
 import { OFFLINE_TITLE, useOnline } from '../lib/socket'
 import { useFeatureOn } from '../lib/features'
 import { format } from '../lib/nav'
 import { SETTINGS_EVENTS, settingsApi, type ConversationSettings, type Privacy } from '../lib/settingsApi'
-import { useAction } from '../lib/useAction'
 import { useResource } from '../lib/useResource'
 import { useConversationSettings } from '../lib/useConversationSettings'
 import {
@@ -50,7 +47,7 @@ const ALL_TABS: Option<PanelTab>[] = [
 const PANEL = 'Side panel'
 
 export function ConversationPanel({
-  conversationId, jobs, open, onClose, draft, onDraft, live, tab: wanted, onTab, artifact, onArtifact, assistant, notesOff, turnKey,
+  conversationId, jobs, open, onClose, draft, onDraft, live, tab: wanted, onTab, artifact, onArtifact, assistant, turnKey,
 }: {
   conversationId: string | null
   /** the conversation's background jobs, fetched by the view */
@@ -60,8 +57,6 @@ export function ConversationPanel({
   /** the new conversation's choices (when no conversation is open) */
   draft: NewConversationSettings
   onDraft: (next: NewConversationSettings) => void
-  /** the notes left out of this conversation (its snapshot, then conversation.notes_off) */
-  notesOff: string[]
   /** changes with every turn state: Context measures again */
   turnKey: string
   /** the latest settings pushed on the conversation's socket */
@@ -99,7 +94,7 @@ export function ConversationPanel({
       {tab === 'pages' && (
         <ArtifactPanel conversationId={conversationId} artifact={artifact} onPick={onArtifact} assistant={assistant} active={open} />
       )}
-      {tab === 'context' && conversationId && <ContextTab key={conversationId} cid={conversationId} notesOff={notesOff} turnKey={turnKey} enabled={open} />}
+      {tab === 'context' && conversationId && <ContextTab key={conversationId} cid={conversationId} turnKey={turnKey} enabled={open} />}
       {tab === 'agents' && <AgentsTab agents={agents} here={conversationId} />}
     </Drawer>
   )
@@ -280,13 +275,11 @@ export function ModelRow({ cid, enabled = true, live, head = false }: {
 }
 
 /* ── Context: the tokens of the window in use, per block, each row opening its text as the
-   next request carries it (GET /conversations/{cid}/context/{block}) with Copy; its notes,
-   each with its state and a switch that leaves it out of this conversation (PATCH
-   notes_off, the whole list). Measured again after every turn state and every change of
-   the list. ── */
+   next request carries it (GET /conversations/{cid}/context/{block}) with Copy. Measured
+   again after every turn state. ── */
 type Block = ContextView['blocks'][number]['name']
 const BLOCK: Record<Block, string> = {
-  persona: 'Persona', talk: 'Example lines', about: 'About you', notes: 'Notebook', tools: 'Tools', history: 'Chat history',
+  persona: 'Persona', talk: 'Example lines', about: 'About you', tools: 'Tools', history: 'Chat history',
 }
 
 /** one block's text as it goes out, with Copy */
@@ -302,37 +295,16 @@ function BlockText({ cid, block, title, onClose }: { cid: string; block: Block; 
   )
 }
 
-function noteWord(n: ContextView['notes'][number], off: boolean): string {
-  if (off) return 'Off in this chat'
-  return `${num(n.tokens)} tokens`
-}
-
-function ContextTab({ cid, notesOff, turnKey, enabled }: {
-  cid: string; notesOff: string[]; turnKey: string; enabled: boolean
+function ContextTab({ cid, turnKey, enabled }: {
+  cid: string; turnKey: string; enabled: boolean
 }) {
-  const ctx = useResource(() => conversationApi.context(cid), [cid, turnKey, notesOff.join('\n')],
-    { enabled, events: ev => ev.type === 'conversation.auto_context' && ev.id === cid })
-  const [error, setError] = useState<string | null>(null)
-  // the list sent last: two quick switches both count before the server's event comes back
-  const sent = useRef(notesOff)
-  useEffect(() => { sent.current = notesOff }, [notesOff])
-  const auto = useAction(async (on: boolean) => { await contextApi.setAuto(cid, on); ctx.reload() })
+  const ctx = useResource(() => conversationApi.context(cid), [cid, turnKey], { enabled })
   const [open, setOpen] = useState<Block | null>(null)
   const c = ctx.data
   if (!c) return <Loaded res={ctx} compact inline />
   const used = c.blocks.reduce((n, b) => n + b.tokens, 0)
-  const toggle = async (path: string, on: boolean) => {
-    setError(null)
-    const next = on ? sent.current.filter(p => p !== path) : [...sent.current.filter(p => p !== path), path]
-    sent.current = next
-    try { await conversationApi.setNotesOff(cid, next) } catch (e) { setError(errorText(e)) }
-  }
   return (
     <div className="chat-panel">
-      <ListRow density="sm" title={AUTO_CONTEXT} tooltip={AUTO_CONTEXT_TIP} trailingAlways
-               trailing={<Switch hideLabel label={AUTO_CONTEXT} title={AUTO_CONTEXT_TIP} checked={c.auto_context} disabled={auto.busy}
-                                 onChange={on => void auto.run(on)} />} />
-      {auto.error && <InlineError compact message={auto.error} />}
       <div role="list" aria-label="Context">
         <div className="chat-ctx">
           <span className={cx('chat-ctx__total', used > c.window && 'chat-ctx__total--over')}><b>{num(used)}</b> of {num(c.window)} tokens</span>
@@ -343,20 +315,6 @@ function ContextTab({ cid, notesOff, turnKey, enabled }: {
         ))}
       </div>
       {open && <BlockText cid={cid} block={open} title={BLOCK[open]} onClose={() => setOpen(null)} />}
-      <div className="chat-ctx__list" role="list" aria-label="Notebook">
-        <ListSection label="Notebook" />
-        {error && <InlineError compact message={error} />}
-        {c.notes.map(n => {
-          const off = notesOff.includes(n.path)
-          // a note off by its own load line stays off whatever the switch says
-          const own = n.state === 'off' && !off
-          return (
-            <ListRow key={n.path} density="sm" title={n.path.replace(/\.md$/, '')} tooltip={n.path} subtitle={noteWord(n, off)}
-                     muted={off || n.state !== 'included'} trailingAlways
-                     trailing={<Switch hideLabel checked={!off} disabled={own} label={n.path} onChange={on => void toggle(n.path, on)} />} />
-          )
-        })}
-      </div>
     </div>
   )
 }

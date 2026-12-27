@@ -1,7 +1,7 @@
 """The notebook as its space: no path leaves it, a sub-agent stays in its folder,
 the user's notes and tools/ are not its own to change, hashline edits refuse stale
-anchors, a write says where it saved, web citations are taken out, a note it only read
-ages out after one turn."""
+anchors, a write says where it saved, web citations are kept as written, and search
+shows matching sections without skipping a plain first paragraph."""
 from __future__ import annotations
 
 import re
@@ -52,7 +52,6 @@ async def _note(nb, ctx, path="opinions/food.md"):
 
 async def test_a_limited_conversation_stays_inside_its_folder(store, cfg):
     nb = Notebook(cfg)
-    await nb.seed(store)
     whole = _ctx("c", store, cfg)
     await nb.write(whole, "plans/secret.md", "the big plan", "the plan")
     a = _anchors((await nb.read(whole, "plans/secret.md")).content)
@@ -75,14 +74,12 @@ async def test_a_limited_conversation_stays_inside_its_folder(store, cfg):
     assert (cfg.agent.notebook / "plans/secret.md").read_text() == f"{STAMP}\nthe big plan"
     assert "plans/" not in (await nb.list(ctx, None)).content
     assert "secret" not in (await nb.search(ctx, "plan")).content
-    assert "plans/secret.md" not in await nb.prompt_fragment(ctx)
     # the parent still sees everything
     assert "plans/secret.md" in (await nb.list(_ctx(parent, store, cfg), None)).content
 
 
 async def test_the_agents_notes_move_and_the_users_and_tools_stay(store, cfg):
     nb = Notebook(cfg)
-    await nb.seed(store)
     ctx = _ctx("c", store, cfg)
     await nb.write(ctx, "./scratch/cars.md", "red ones", "cars")
     await nb.write(ctx, "scratch//cars.md", "blue ones", "cars again")
@@ -96,19 +93,23 @@ async def test_the_agents_notes_move_and_the_users_and_tools_stay(store, cfg):
     out = await nb.move(ctx, "sorted/cars.md", "../cars.md")
     assert out.is_error and out.content == "../cars.md is outside your notebook."
 
-    ident = (cfg.agent.notebook / "identity.md").read_text()
-    top = _anchors((await nb.read(ctx, "identity.md")).content)[1]
-    await nb.mark(store, "sorted/cars.md", True)        # the user's now
-    for out in (await nb.write(ctx, "identity.md", "mine now", "x"),
-                await nb.edit(ctx, "identity.md", [{"op": "delete", "start": top}]),
-                await nb.delete(ctx, "identity.md"),
-                await nb.move(ctx, "identity.md", "me.md"),
+    await nb.write(ctx, "notes/user.md", "you are {{name}}.", "user note")
+    await nb.mark(store, "notes/user.md", True)
+    cfg.agent.name = "Mira"
+    read_user = (await nb.read(ctx, "notes/user.md")).content
+    assert "you are Mira." in read_user
+    top = _anchors(read_user)[2]
+    await nb.mark(store, "sorted/cars.md", True)
+    for out in (await nb.write(ctx, "notes/user.md", "mine now", "x"),
+                await nb.edit(ctx, "notes/user.md", [{"op": "delete", "start": top}]),
+                await nb.delete(ctx, "notes/user.md"),
+                await nb.move(ctx, "notes/user.md", "me.md"),
                 await nb.write(ctx, "sorted/cars.md", "mine", "x"),
                 await nb.write(ctx, "tools/x.md", "x", "x"),
                 await nb.read(ctx, "tools/archive.md"),
                 await nb.delete(ctx, "tools/archive.md")):
         assert out.is_error, out.content
-    assert (cfg.agent.notebook / "identity.md").read_text() == ident
+    assert "you are {{name}}." in (cfg.agent.notebook / "notes/user.md").read_text()
     assert (cfg.agent.notebook / "sorted/cars.md").read_text() == f"{STAMP}\nblue ones"
     assert not (cfg.agent.notebook / "tools").exists()
 
@@ -134,49 +135,15 @@ async def test_a_stale_anchor_is_refused_and_fresh_ones_apply(store, cfg):
                              "- pineapple: fine\n- olives: fine\n\n## drinks\n- coffee: yes\n")
 
 
-async def test_the_appearance_is_seeded_only_with_images_on(store, cfg):
-    nb = Notebook(cfg)
-    cfg.settings.features = {**cfg.settings.features, "images": False}
-    made = await nb.seed(store)
-    assert "identity.md" in made and "curious.md" in made
-    assert not any(p.startswith("appearance/") for p in made)
-    assert not (cfg.agent.notebook / "appearance").exists()
-    cfg.settings.features = {**cfg.settings.features, "images": True}
-    assert sorted(await nb.seed(store)) == [
-        "appearance/README.md", "appearance/body.md", "appearance/clothes.md",
-        "appearance/face.md", "appearance/hair.md"], "turned on later: made at the next start"
-    (cfg.agent.notebook / "appearance/body.md").unlink()
-    assert await nb.seed(store) == [], "a placeholder it deleted stays deleted"
-
-
-async def test_the_seed_waits_for_the_names(store, cfg):
-    nb = Notebook(cfg)
-    cfg.user = "User"                                   # the default, before the first run
-    made = await nb.seed(store)
-    assert "appearance/README.md" in made and "appearance/body.md" in made
-    assert not any(p.startswith("voice/") for p in made), "how it talks is its talk"
-    assert not any(p.startswith("opinions/User") for p in made)
-    (cfg.agent.notebook / "appearance/body.md").unlink()
-    cfg.user = "Joe"                                    # named on the first run
-    assert await nb.seed(store) == ["opinions/Joe.md"], "only the named one, nothing it deleted"
-    assert "what you think of Joe" in (cfg.agent.notebook / "opinions/Joe.md").read_text()
-    assert await nb.seed(store) == []
-    ident = (cfg.agent.notebook / "identity.md").read_text()
-    assert "swear" not in ident and "crude" not in ident
-    assert "you are {{name}}." in ident
-    cfg.agent.name = "Mira"           # named on the first run, after the seed
-    assert "you are Mira." in nb.identity()
-    assert "you are Mira." in (await nb.read(_ctx("c", store, cfg), "identity.md")).content
-
-
 async def test_a_dotdot_path_is_checked_where_it_lands(store, cfg):
     nb = Notebook(cfg)
-    await nb.seed(store)
     ctx = _ctx("c", store, cfg)
-    ident = (cfg.agent.notebook / "identity.md").read_text()
-    assert (await nb.write(ctx, "opinions/../identity.md", "mine now", "x")).is_error
-    assert (await nb.delete(ctx, "opinions/../identity.md")).is_error
-    assert (cfg.agent.notebook / "identity.md").read_text() == ident
+    await nb.write(ctx, "owner.md", "keep this", "owner")
+    await nb.mark(store, "owner.md", True)
+    saved = (cfg.agent.notebook / "owner.md").read_text()
+    assert (await nb.write(ctx, "opinions/../owner.md", "mine now", "x")).is_error
+    assert (await nb.delete(ctx, "opinions/../owner.md")).is_error
+    assert (cfg.agent.notebook / "owner.md").read_text() == saved
     await nb.write(ctx, "opinions/../plans/a.md", "a plan", "plan")
     paths = [r["path"] for r in await notebook_index.list(store, None)]
     assert "plans/a.md" in paths and not any(".." in p for p in paths)
@@ -184,12 +151,12 @@ async def test_a_dotdot_path_is_checked_where_it_lands(store, cfg):
 
 async def test_a_folder_or_a_missing_note_is_said_plainly_with_near_names(store, cfg):
     nb = Notebook(cfg)
-    await nb.seed(store)
     ctx = _ctx("c", store, cfg)
+    await nb.write(ctx, "opinions/tea.md", "green tea", "tea")
     for out in (await nb.read(ctx, "opinions"), await nb.delete(ctx, "opinions"),
                 await nb.delete(ctx, "nope.md")):
         assert out.is_error and "notebook__list" in out.content, out.content
-    assert (cfg.agent.notebook / "opinions/README.md").exists()
+    assert (cfg.agent.notebook / "opinions/tea.md").exists()
     # a missing note points at the names near it
     await nb.write(ctx, "radar/2026-10-21.md", "x", "x")
     await nb.write(ctx, "radar/2026-10-19.md", "y", "y")
@@ -200,7 +167,6 @@ async def test_a_folder_or_a_missing_note_is_said_plainly_with_near_names(store,
 
 async def test_search_takes_plain_words_with_punctuation(store, cfg):
     nb = Notebook(cfg)
-    await nb.seed(store)
     ctx = _ctx("c", store, cfg)
     await nb.write(ctx, "people/noor.md", "noor's birthday is in may, send an e-mail", "noor")
     for q in ("noor's birthday", "e-mail", "in may?", "birthday."):
@@ -208,10 +174,7 @@ async def test_search_takes_plain_words_with_punctuation(store, cfg):
 
 
 async def test_a_search_matches_any_word_best_first_and_quotes_a_phrase(store, cfg):
-    """The live miss: "climbing bouldering hike hiking" found nothing while each word
-    alone found notes."""
     nb = Notebook(cfg)
-    await nb.seed(store)
     ctx = _ctx("c", store, cfg)
     await nb.write(ctx, "people/noor.md", "Noor goes climbing and bouldering, then hiking.", "noor")
     await nb.write(ctx, "trips/alps.md", "A long hike in the Alps.", "alps")
@@ -225,12 +188,12 @@ async def test_a_search_matches_any_word_best_first_and_quotes_a_phrase(store, c
     assert "No note contains" in (await nb.search(ctx, "OR")).content
 
 
-async def test_a_search_shows_each_matching_section_with_its_lines_to_read_from(store, cfg):
+async def test_a_search_shows_each_matching_section_and_keeps_plain_first_paragraphs(
+        store, cfg):
     nb = Notebook(cfg)
-    await nb.seed(store)
     ctx = _ctx("c", store, cfg)
     body = "\n".join([
-        "keys: noor, climbing", "", "Noor, a friend from the gym.",
+        "class: informal", "", "Noor, a friend from the gym.",
         "## Weekends", "Saturdays are long.", "Noor climbs every weekend at the hall.",
         "She wants outdoor routes.",
         "## Food", "Sushi on Fridays.",
@@ -241,7 +204,8 @@ async def test_a_search_shows_each_matching_section_with_its_lines_to_read_from(
     out = (await nb.search(ctx, "climbing")).content
     head, *found = out.splitlines()
     assert re.fullmatch(r"people/noor\.md \(\d+ \w+\) - Noor, a climbing friend "
-                        r"\[keys: noor, climbing\]", head), head
+                        r"\[informal\]", head), head
+    assert "[no keys]" not in head and "[keys:" not in head
     assert found == [
         "  ## Weekends",
         "  6- Saturdays are long.",
@@ -252,15 +216,25 @@ async def test_a_search_shows_each_matching_section_with_its_lines_to_read_from(
         "  ## Gear",
         "  16: Her shoes are worn from climbing.",
         "  also in: Plans",
-    ], "per section its heading and its match between its neighbours, numbered as "\
-       "notebook__read numbers them; the stemmed word found too; the head lines not"
+    ]
     read = (await nb.read(ctx, "people/noor.md", from_line=7)).content
     assert read.splitlines()[0].startswith("7:") and "Noor climbs" in read.splitlines()[0]
 
+    # A plain note without head lines keeps its first paragraph in search snippets,
+    # including lines starting with "Keys:" or "Load:".
+    await nb.write(ctx, "plain.md", "First paragraph about harbours.\n\nSecond paragraph.\n",
+                   "harbours")
+    plain_out = (await nb.search(ctx, "harbours")).content.splitlines()
+    assert re.fullmatch(r"plain\.md \(\d+ \w+\) - harbours", plain_out[0]), plain_out
+    assert plain_out[1:] == ["  (top of the note)", "  2: First paragraph about harbours."]
+
+    await nb.write(ctx, "door.md", "Keys: spare brass key in the drawer.\n\nLoad: 20 kg.\n",
+                   "door key")
+    door_out = (await nb.search(ctx, "brass")).content.splitlines()
+    assert door_out[1:] == ["  (top of the note)", "  2: Keys: spare brass key in the drawer."]
+
 
 async def test_the_stamp_has_no_anchor_and_text_as_a_list_is_joined(store, cfg):
-    """The agent's real edits: 27 failed trying to edit line 1 (the stamp), and a text sent as a
-    list of lines crashed. Line 1 shows plain, and a list joins instead of crashing."""
     nb = Notebook(cfg)
     ctx = _ctx("c", store, cfg)
     a = await _note(nb, ctx)
@@ -274,17 +248,19 @@ async def test_the_stamp_has_no_anchor_and_text_as_a_list_is_joined(store, cfg):
     assert "- apples\n- pears" in body and body.splitlines()[0] == STAMP
 
 
-async def test_a_write_says_where_it_saved_and_the_list_has_dates(store, cfg):
+async def test_a_write_says_where_it_saved_and_the_list_has_dates_and_classes(store, cfg):
     nb = Notebook(cfg)
     cid = await conversations.create(store)
     ctx = ToolContext(cid, "t", "x", store, cfg, None)  # type: ignore[arg-type]
     out = await nb.write(ctx, "diary/x.md", "a day", "my day")
     assert out.content == "Saved diary/x.md."
+    await nb.write(ctx, "money.md", "class: sensitive\n\n600 EUR", "trip budget")
     await store.write(lambda c: c.execute(
-        "UPDATE notebook_index SET touched_at='2026-10-16T05:00:00.000+00:00' "
-        "WHERE path='diary/x.md'"))
+        "UPDATE notebook_index SET touched_at='2026-10-16T05:00:00.000+00:00'"))
     listed = (await nb.list(ctx)).content
-    assert "diary/x.md (16 Oct) - my day" in listed
+    assert "diary/x.md (16 Oct) - my day\n" in listed + "\n"
+    assert "money.md (16 Oct) - trip budget [sensitive]" in listed
+    assert "[no keys]" not in listed
 
 
 async def test_a_web_citation_the_agent_writes_down_is_stored_as_written(store, cfg):
@@ -300,13 +276,13 @@ async def test_a_web_citation_the_agent_writes_down_is_stored_as_written(store, 
 async def test_the_apps_own_files_are_not_notes(store, cfg):
     """A refusal is the tool's answer, never a crash: no tool raises on a path."""
     nb = Notebook(cfg)
-    await nb.seed(store)
     ctx = _ctx("c", store, cfg)
+    await nb.write(ctx, "ok.md", "fine", "ok")
     for bad in (".index.db", ".versions/a.md", "x/.hidden.md"):
         for out in (await nb.write(ctx, bad, "x", "x"), await nb.read(ctx, bad),
                     await nb.edit(ctx, bad, [{"op": "delete", "start": "1:aa"}]),
                     await nb.delete(ctx, bad), await nb.move(ctx, bad, "y.md"),
-                    await nb.move(ctx, "identity.md", bad)):
+                    await nb.move(ctx, "ok.md", bad)):
             assert out.is_error and out.content == (
                 f"{bad} is not in your notebook: notebook__list shows your notes."), bad
 

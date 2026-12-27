@@ -1,5 +1,5 @@
 """A notebook on disk and in the index, a config around it, and a turn's selection of
-what it carries by need (turns/loads.py), for the loads and note picker tests."""
+skills offered here (turns/loads.py), for the loads and skill tests."""
 from __future__ import annotations
 
 from types import SimpleNamespace

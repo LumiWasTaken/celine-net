@@ -3,15 +3,14 @@
    tap, and opens the same menu on a right-click or a long press). In the row: Regenerate
    (its reply), Edit, Copy, the versions' arrows, and "..." with everything: Regenerate,
    Edit, Copy, Previous version, Next version, Continue (when its turn can be carried on),
-   Branch from here (a new conversation with every message up to this one), More like this
-   (its voice keeps it as a sample), Activity (the reply's tool calls, in a Drawer; a Sheet
-   on a phone), Thoughts (when they are not shown above it) and Model requests (the
-   requests and the raw answer of each step), and Delete last, asked first. While it
-   writes, what would change the conversation under it waits. */
+   Branch from here (a new conversation with every message up to this one), Activity (the
+   reply's tool calls, in a Drawer; a Sheet on a phone), Thoughts (when they are not shown
+   above it) and Model requests (the requests and the raw answer of each step), and Delete
+   last, asked first. While it writes, what would change the conversation under it waits. */
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  Activity, Brain, Check, ChevronLeft, ChevronRight, Copy, Eye, GitBranch, Heart, Pencil, Play, RefreshCw, Trash2,
+  Activity, Brain, Check, ChevronLeft, ChevronRight, Copy, Eye, GitBranch, Pencil, Play, RefreshCw, Trash2,
 } from 'lucide-react'
 import { conversationApi, type Message, type Siblings, type ToolCall, type Turn } from '../lib/api'
 import { chatApi } from '../lib/chat'
@@ -82,9 +81,6 @@ export function useMessageActions(
   const text = steps?.map(s => s.content.trim()).filter(Boolean).join('\n\n') || message.content
   const speechAction = useReplySpeech(message.id, conversationId, fromAgent ? text : '',
     running, fromAgent && turn?.state === 'done', last && fromAgent)
-  // More like this: the server says whether it is a sample now
-  const [sample, setSample] = useState(!!target.sample)
-  useEffect(() => setSample(!!target.sample), [target.sample])
   const tryIt = (fn: () => Promise<unknown>) => { setRefused(null); void fn().catch(e => setRefused(errorText(e))) }
 
   // the versions; its last reply asks again once its turn ends, so Regenerate's new
@@ -119,7 +115,6 @@ export function useMessageActions(
   const regenerate = () => { keep(message.id); tryIt(() => conversationApi.retry(conversationId, message.id)) }
   // a turn that stopped or was cut off picks up where it ended
   const canContinue = fromAgent && !closed && last && !running && !!turn?.continuable?.ok
-  const lovable = fromAgent && !!target.content.trim()
   const work = calls.filter(c => !c.name.startsWith('skills__')).length > 0 ? calls : []
 
   const all: MenuItem[] = [
@@ -131,8 +126,6 @@ export function useMessageActions(
     'sep',
     ...(canContinue ? [{ label: 'Continue', icon: Play, onSelect: () => tryIt(() => conversationApi.continueTurn(conversationId, turn!.id)) }] : []),
     ...(!closed && !running && text.trim() ? [{ label: 'Branch from here', icon: GitBranch, onSelect: branch }] : []),
-    ...(lovable ? [{ label: 'More like this', icon: Heart, current: sample, title: 'Keep it as a sample, so more replies sound like this',
-                     onSelect: () => tryIt(async () => setSample((await conversationApi.sample(conversationId, target.id, !sample)).sample)) }] : []),
     ...(fromAgent && work.length ? [{ label: 'Activity', icon: Activity, onSelect: () => show('activity') }] : []),
     ...(thoughts ? [{ label: thoughts.title, icon: Brain, onSelect: () => show('thoughts') }] : []),
     ...(steps ? [{ label: sawTitle, icon: Eye, onSelect: () => setSaw(true) }] : []),

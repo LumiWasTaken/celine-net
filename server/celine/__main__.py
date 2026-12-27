@@ -214,10 +214,6 @@ def build_app(cfg: config_mod.Config, dev: bool) -> FastAPI:
             await conv_roles.load_all(store, cfg)  # per-conversation roles
             if "notebook" in registry.skills:
                 await registry.skills["notebook"].load_marks(store)
-                seeded = await registry.skills["notebook"].seed(store)
-                if seeded:
-                    log.info("notebook seeded", extra={"event": "notebook.seeded",
-                                                       "files": seeded})
                 fixed = await registry.skills["notebook"].reconcile(store)
                 if any(fixed.values()):
                     log.info("notebook reconciled", extra={"event": "notebook.reconciled",

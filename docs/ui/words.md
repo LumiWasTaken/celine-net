@@ -103,7 +103,6 @@ block at the end of this file lists the words no UI string uses.
 | Reload | load the page again after an app update | Chrome "Reload" |
 | Retry | do again what failed or was stopped: a reply, a run, a task, an image, a draft; the one button word for it | Claude "Retry", GitHub Actions "Re-run" |
 | Branch from here | the chat goes on from this message as a branch | ChatGPT "Branch in new chat" |
-| More like this | keep the reply as a voice sample, so more replies sound like it | |
 | Switch provider | a reply that failed because its provider is busy: the model chooser, then Regenerate on the model you pick | OpenRouter "Switch provider"; plain |
 | Keep waiting | a reply that failed because its provider is busy: send it again and wait for the model until Stop | Windows "Keep waiting" (an app that does not respond) |
 | Waiting for <model>. | the reply's status while Keep waiting waits for a busy provider | plain |
@@ -133,8 +132,6 @@ block at the end of this file lists the words no UI string uses.
 | Side panel | the chat's panel at the right and the button that opens it | Google Workspace "Side panel" |
 | Model, Tools, Pages, Context, Sub-agents; Chat history | the tabs of the agent's side panel (Sub-agents its icon with the word as its tooltip), and the Context tab's block of messages sent to the model; Pages is also its pages' group in the Tools lists | ChatGPT "Model", "Tools", "Chat history"; Notion "Pages"; Claude Code "/context", LM Studio "Context" |
 | Model | which model answers | everyone |
-| load: | a note's head line, as the note writes it, in the Context tab's why ("load: off") | Obsidian properties |
-| Load automatically, Notes that match each message | the Context tab's switch and its tooltip: each new message brings up the sections of its notes it matches | |
 | Waiting for the GPU. | an image batch waits for its GPU (the lease) | ComfyUI, Stable Diffusion WebUI "Waiting" |
 | Stopped., Stopped at the tool round limit., The reply reached the length limit., Interrupted., The reply failed. | how a reply ended, where the next line appears: you stopped it, it reached Tool rounds per turn, it reached its length, the server restarted, it failed; a stopped image says Stopped. too | |
 

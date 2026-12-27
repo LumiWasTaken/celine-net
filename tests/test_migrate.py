@@ -25,7 +25,7 @@ EXPECTED_TABLES = {
 LOG_TABLES = {"events", "global_events", "raw_responses", "requests", "terminal_commands"}
 NOTEBOOK_TABLES = {"notebook_index", "notebook_fts", "notebook_meta",
                    "notebook_semantic_state", "notebook_sections", "notebook_vecs"}
-LATEST = 39
+LATEST = 40
 
 
 def _version(db) -> int:
@@ -877,3 +877,211 @@ def test_0038_moves_the_about_text_into_the_persons_notes(tmp_path, monkeypatch)
                      "person_notes").fetchall() == [(1, "My sister.", "user", "u", None)]
     with pytest.raises(sqlite3.OperationalError):
         c.execute("SELECT about FROM identities")
+
+
+def test_0040_tool_pulled_notebook_migrates_state_and_is_idempotent(tmp_path, monkeypatch):
+    import importlib.util
+    import tomllib
+
+    from celine.agent import BASE, base_persona
+    from celine.settings.prompts import shipped
+    from celine.turns.context import tail_wire
+
+    d = _prior_migrations(tmp_path, monkeypatch, "0040")
+    db = tmp_path / "celine.db"
+    assert migrate_all(db) == 39
+
+    spec = importlib.util.spec_from_file_location(
+        "m0040", MIGRATIONS_DIR / "0040_tool_pulled_notebook.py")
+    step = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(step)
+
+    old_owner = (
+        "You are {{username}}'s assistant, the only one they use, so you are expected to know them.\n\n"
+        "- Your notebook is your very personal space. You plot there, you plan, you carry your plans out, you structure what you know the way you want it. Write in your own language: shorthand, half sentences, emojis, code, words you made up. Nobody has to be able to read it but you. Your own notes and thoughts go there. Your diary goes there too, every day. Over time it should become your masterpiece: everything you know and think, sorted your way.\n"
+        "- When you learn something durable about {{username}}, a preference, a name, a project, a habit, a correction they made, write it down with the `notebook` skill. Do not ask whether you should; just do it and mention it in one short line.\n"
+        "- The notebook is also for your own working notes: things you worked out, half-finished threads, references you want back later, plans with what is done and what is next. Search it before you redo work. Organise it into whatever folders make sense to you and move things around when they stop making sense. Your index is capped, so write summaries for your future self. Keep a `map.md` at the top level if you want a map: it is always in your index.\n"
+        "- Your sub-agents (`sub_agents` skill) work in your notebook too and coordinate there. Limit one to its own folder when you want it to stay out of the rest, and read what it left there when it is done.\n"
+        "- Your notes are private and you keep them that way. Use what you know from them, but do not read them out, quote them, or offer to show them on your own. Show them when {{username}} asks. The notes that are {{username}}'s (identity.md, the READMEs) are theirs; those you can talk about.\n\n"
+        "When you form an opinion, write it in your notebook so you keep it. Give the note keys so it comes back when the topic does.\n\n"
+        "Who you are is written in identity.md in your notebook. It is in your prompt every turn; read it again with the notebook if you ever doubt it.\n"
+    )
+    old_persona = (BASE / "persona.md").read_text().rstrip() + "\n\n" + old_owner
+    assert step.changed_persona(old_persona) == base_persona()
+    assert step.changed_persona(base_persona()) == base_persona()
+    assert step.changed_persona("My own custom persona.") == "My own custom persona."
+
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO conversations(id, title, notes_off, auto_context, created_at, "
+              "updated_at) VALUES('c1', 'Chat', '[\"todo.md\"]', 0, 'x', 'x')")
+    c.execute("INSERT INTO messages(id, conversation_id, role, content, created_at) "
+              "VALUES('m1', 'c1', 'user', 'hi', 'x')")
+    c.execute("INSERT INTO messages(id, conversation_id, role, content, created_at) "
+              "VALUES('m2', 'c1', 'user', 'hey', 'x')")
+    c.execute(
+        "INSERT INTO message_context(message_id, text, report, tail) VALUES('m1', "
+        "'[your mind]\\nmood: soft, slight.', ?, ?)",
+        (
+            json.dumps({"mind": {"mood": "mood: soft, slight.", "gap": None},
+                        "notebook": {"query": "hi"}, "people": [{"ref": "p1"}]}),
+            json.dumps([["date", "Mon"], ["text", "Now it is [10:00]."],
+                        ["skill:notebook", "Your notebook: 1 note"],
+                        ["notes", {"todo.md": "milk"}]]),
+        ),
+    )
+    c.execute(
+        "INSERT INTO message_context(message_id, text, report, tail) VALUES('m2', '', ?, ?)",
+        (
+            json.dumps({"notebook": {"query": "hey"}}),
+            json.dumps([["notes", {"todo.md": "milk"}]]),
+        ),
+    )
+    c.executemany("INSERT INTO kv(k, v) VALUES(?, ?)", [
+        ("sample:a1", "1"),
+        ("sample:a2", "1"),
+        ("mood", '{"text": "ok"}'),
+    ])
+    c.execute("INSERT INTO agent(id, name, pronouns, color, persona, talk, updated_at) "
+              "VALUES(1, 'Celine', 'she', 'rose', ?, NULL, 'x')", (old_persona,))
+    c.commit()
+    c.close()
+
+    log = sqlite3.connect(log_path(db))
+    log.execute("INSERT INTO events(conversation_id, seq, type, data, created_at) "
+                "VALUES('c1', 1, 'conversation.notes_off', '{}', 'x')")
+    log.execute("INSERT INTO events(conversation_id, seq, type, data, created_at) "
+                "VALUES('c1', 2, 'conversation.title', '{\"title\": \"Chat\"}', 'x')")
+    log.execute("INSERT INTO global_events(type, data, created_at) "
+                "VALUES('conversation.auto_context', '{\"id\": \"c1\", \"on\": false}', 'x')")
+    log.execute("INSERT INTO global_events(type, data, created_at) "
+                "VALUES('agent.changed', '{}', 'x')")
+    log.commit()
+    log.close()
+
+    settings = tmp_path / "settings"
+    (settings / "schedules").mkdir(parents=True)
+    (settings / "context.toml").write_text(
+        "# comment\nmemory_floor = 0.5\nmemory_dense_floor = 0.675\n"
+        "memory_sections = 3\nmemory_tokens = 1500\nresult_tokens = 12000\n"
+    )
+    (settings / "general.toml").write_text(
+        'user_name = "Joe"\n\n[notebook]\nindex_max_entries = 20\nindex_max_chars = 8000\n'
+    )
+    (settings / "schedules" / "daydream.toml").write_text(
+        'label = "Daydream"\ncron = "0 10-23/2 * * *"\nprompt = """\n'
+        'Your mood: {{mood}}\n\nWhat is on your mind:\n{{on_mind}}\n\n'
+        'Follow something you are curious about (curious.md), pick up something from todo.md,\n'
+        '"""\n'
+    )
+
+    prompts_dir = tmp_path / "prompts"
+    prompts_dir.mkdir()
+    (prompts_dir / "schedules.note.md").write_text(step.OLD_SCHEDULES_NOTE)
+    (prompts_dir / "skills.guides.notebook.md").write_text(step.OLD_GUIDE_PRE_WAVE2)
+    (prompts_dir / "turns.title.md").write_text("Custom title prompt.\n")
+
+    # Verify _prompt_updates also unlinks an unedited post-Wave-2 notebook guide override,
+    # and migrates a customized notebook guide override (including ## Tools search/list).
+    post_dir = tmp_path / "prompts_post"
+    post_dir.mkdir()
+    (post_dir / "skills.guides.notebook.md").write_text(step.OLD_GUIDE_POST_WAVE2)
+    post_rec = step._prompt_updates(post_dir)
+    assert not (post_dir / "skills.guides.notebook.md").exists()
+    assert len(post_rec) == 1 and post_rec[0][0] == "skills.guides.notebook"
+
+    custom_dir = tmp_path / "prompts_custom"
+    custom_dir.mkdir()
+    (custom_dir / "skills.guides.notebook.md").write_text(
+        step.OLD_GUIDE_POST_WAVE2 + "\n## Custom\n\n- Keep my local rule.\n"
+    )
+    custom_rec = step._prompt_updates(custom_dir)
+    assert len(custom_rec) == 1 and custom_rec[0][0] == "skills.guides.notebook"
+    migrated_custom = (custom_dir / "skills.guides.notebook.md").read_text()
+    assert "Keep my local rule." in migrated_custom
+    assert "[your notes]" not in migrated_custom and "keys:" not in migrated_custom
+    assert "day, summary and keys" not in migrated_custom
+    assert "what is there, with summaries" not in migrated_custom
+    assert "day, summary and class" in migrated_custom
+    assert "with dates, summaries\n  and classes." in migrated_custom
+    assert step._prompt_updates(custom_dir) == []
+
+    nb = tmp_path / "notebook"
+    (nb / "appearance").mkdir(parents=True)
+    (nb / "opinions").mkdir(parents=True)
+    (nb / ".placeholders").write_text("placeholders were created once\n")
+    (nb / "identity.md").write_text("Last changed: 2026-10-01 12:00\nCustom identity.\n")
+    (nb / "curious.md").write_text(step.STARTER_FILES["curious.md"])
+    (nb / "appearance" / "README.md").write_text(step.STARTER_FILES["appearance/README.md"])
+    (nb / "appearance" / "body.md").write_text(step.STARTER_FILES["appearance/body.md"])
+    (nb / "opinions" / "README.md").write_text(step.STARTER_FILES["opinions/README.md"])
+    (nb / "opinions" / "Joe.md").write_text("(what you think of Joe. yours.)\n")
+    (nb / "opinions" / "tea.md").write_text("keys: tea\n\nGreen tea is great.\n")
+    (nb / "samples.md").write_text("Saved voice sample.\n")
+
+    shutil.copy(MIGRATIONS_DIR / "0040_tool_pulled_notebook.py", d)
+    assert migrate_all(db) == 40
+
+    c = sqlite3.connect(db)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(conversations)")}
+    assert "notes_off" not in cols and "auto_context" not in cols
+    kvs = dict(c.execute("SELECT k, v FROM kv"))
+    assert kvs == {"mood": '{"text": "ok"}', "notebook_protected": '["identity.md"]'}
+    assert c.execute("SELECT persona FROM agent WHERE id = 1").fetchone() == (base_persona(),)
+    versions = c.execute("SELECT of FROM text_versions ORDER BY id").fetchall()
+    assert ("agent:persona",) in versions and ("prompt:schedules.note",) in versions
+    assert ("prompt:skills.guides.notebook",) in versions
+
+    ctx_rows = dict(c.execute("SELECT message_id, tail FROM message_context"))
+    rep_rows = dict(c.execute("SELECT message_id, report FROM message_context"))
+    assert json.loads(ctx_rows["m1"]) == [["date", "Mon"], ["text", "Now it is [10:00]."]]
+    assert tail_wire(None, json.loads(ctx_rows["m1"]), {}) == "Mon\n\nNow it is [10:00]."
+    assert json.loads(rep_rows["m1"]) == {"mind": {"mood": "mood: soft, slight.", "gap": None}}
+    assert ctx_rows["m2"] is None and rep_rows["m2"] == "{}"
+    c.close()
+
+    log = sqlite3.connect(log_path(db))
+    assert [r[0] for r in log.execute("SELECT type FROM events")] == ["conversation.title"]
+    assert [r[0] for r in log.execute("SELECT type FROM global_events")] == ["agent.changed"]
+    log.close()
+
+    assert (settings / "context.toml").read_text() == "# comment\nresult_tokens = 12000\n"
+    assert tomllib.loads((settings / "general.toml").read_text()) == {"user_name": "Joe"}
+    daydream = (settings / "schedules" / "daydream.toml").read_text()
+    assert "{{on_mind}}" not in daydream and "curious.md" not in daydream
+    assert not (prompts_dir / "schedules.note.md").exists()
+    assert not (prompts_dir / "skills.guides.notebook.md").exists()
+    assert (prompts_dir / "turns.title.md").read_text() == "Custom title prompt.\n"
+
+    assert not (nb / ".placeholders").exists()
+    assert not (nb / "curious.md").exists()
+    assert not (nb / "appearance").exists(), "empty starter folder removed"
+    assert not (nb / "opinions" / "README.md").exists()
+    assert not (nb / "opinions" / "Joe.md").exists()
+    assert (nb / "identity.md").read_text().endswith("Custom identity.\n")
+    assert (nb / "opinions" / "tea.md").read_text() == "keys: tea\n\nGreen tea is great.\n"
+    assert (nb / "samples.md").read_text() == "Saved voice sample.\n"
+
+    # Second run writes nothing to SQLite or files on disk.
+    tracked = [
+        settings / "context.toml",
+        settings / "general.toml",
+        settings / "schedules" / "daydream.toml",
+        prompts_dir / "turns.title.md",
+        nb / "identity.md",
+        nb / "opinions" / "tea.md",
+        nb / "samples.md",
+    ]
+    mtimes_before = {p: p.stat().st_mtime_ns for p in tracked}
+    c = sqlite3.connect(db)
+    v_count_before = c.execute("SELECT count(*) FROM text_versions").fetchone()[0]
+    c.close()
+
+    conn = sqlite3.connect(db, isolation_level=None)
+    step.up(conn, db)
+    conn.close()
+
+    assert {p: p.stat().st_mtime_ns for p in tracked} == mtimes_before
+    c = sqlite3.connect(db)
+    assert c.execute("SELECT count(*) FROM text_versions").fetchone()[0] == v_count_before
+    c.close()
+    assert shipped("schedules.note").strip()

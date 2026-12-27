@@ -25,5 +25,5 @@ in Events and in the routine's history.
 A run has an address on the intercom: run:<id> (routines__read lists them), or
 routine:<name> for its newest run. Write there to reach a run while it works.
 
-A prompt may hold {{date}}, {{day_before}}, {{weekday}}, {{mood}}, {{on_mind}} and
+A prompt may hold {{date}}, {{day_before}}, {{weekday}}, {{mood}} and
 {{result:<routine>}} (that routine's answer of the same night).

@@ -13,7 +13,7 @@ update changes only the shipped files, so an edited text stays as the user wrote
 id is the file's path in dots: turns.title, skills.guides.web, guard.hijack.
 
 The texts a user edits elsewhere are not stored here: a Routine's prompts are its
-schedule, the notebook seed config/notebook_seed/ (skills/notebook.py).
+schedule, and the agent's persona and talk live on its row (agent.py).
 """
 from __future__ import annotations
 

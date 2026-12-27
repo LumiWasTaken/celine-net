@@ -14,7 +14,6 @@ import {
   RotateCcw, SearchX, SquareTerminal, Trash2,
 } from 'lucide-react'
 import { api, conversationApi, request } from '../lib/api'
-import { AUTO_CONTEXT, AUTO_CONTEXT_TIP, contextApi } from '../lib/context'
 import { agentsApi, useAgents, type Agent, type TreeAgent, type TreeMission } from '../lib/agents'
 import { artifactRef } from '../lib/artifacts'
 import { count, errorText, listTime, stamp } from '../lib/format'
@@ -41,7 +40,7 @@ import { ModelChooser } from '../components/ModelChooser'
 import { LongEditor, TextHistory, textHistory } from '../components/editor'
 import {
   Button, ConfirmDialog, Dialog, EmptyState, Facts, Field, GroupHead, ICON, IconButton, InlineError, Input, ListRow,
-  ListSection, Loaded, LoadingRow, PageIndex, Place, PlaceHead, Section, SelectBar, ShelfRow, Switch, TextArea, Toolbar,
+  ListSection, Loaded, LoadingRow, PageIndex, Place, PlaceHead, Section, SelectBar, ShelfRow, TextArea, Toolbar,
   StateWord, Step, coarse, useContextMenu, usePicker, VirtualList, type MenuItem, type Shelf,
 } from '../ui'
 import './Missions.css'
@@ -411,7 +410,7 @@ function MissionPage({ m, agents, active, onChange }: { m: Mission; agents: Agen
               </Section>
             )}
             {m.artifact && <Section id="m-result" title="Result"><Result m={m} /></Section>}
-            <Section id="m-set" title="Settings"><Settings m={m} live={convo.settings} agents={agents.length} origin={tree.data?.origin.at(-1)} total={tree.data?.top === m.conversation_id ? tree.data.total : undefined} onChange={onChange} /></Section>
+            <Section id="m-set" title="Settings"><Settings m={m} live={convo.settings} agents={agents.length} origin={tree.data?.origin.at(-1)} total={tree.data?.top === m.conversation_id ? tree.data.total : undefined} /></Section>
           </PageIndex>
         </div></div>
       )}
@@ -494,20 +493,14 @@ function Result({ m }: { m: Mission }) {
 }
 
 /* `origin`: the chat or run that started it, the server's (the tree's origin) */
-function Settings({ m, live, agents, origin, total, onChange }: {
+function Settings({ m, live, agents, origin, total }: {
   m: Mission; live: ReturnType<typeof useConversation>['settings']; agents: number
   origin?: { name: string; link: string | null }
   /** what it and everything under it took, the server's (the tree's total, when it is the top) */
   total?: { prompt_tokens: number; completion_tokens: number }
-  onChange: () => void
 }) {
-  const auto = useAction(async (on: boolean) => { await contextApi.setAuto(m.conversation_id, on); onChange() })
   return (
     <>
-      <Field label="Context" group error={auto.error}>
-        <Switch label={AUTO_CONTEXT} title={AUTO_CONTEXT_TIP} checked={m.auto_context} disabled={auto.busy || !!m.trashed_at}
-                onChange={on => void auto.run(on)} />
-      </Field>
       <Field label="Model" group>
         <div className="missions-model"><ModelRow cid={m.conversation_id} live={live} /></div>
       </Field>

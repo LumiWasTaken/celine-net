@@ -16,7 +16,7 @@ import pytest
 
 from chat_fixtures import Script, until, user_says
 from test_auth import all_routes
-from test_bastet import OWNER, TURN, FakeAsk, Notes, Web, _app, _cfg
+from test_bastet import OWNER, TURN, FakeAsk, Notes, Web, _app, _cfg, _note_req
 from test_guard import _call
 from test_intercom import _gated_app
 
@@ -146,30 +146,32 @@ async def test_open_and_judge_gates_and_the_master_switch(store, monkeypatch):
     assert web.queries == ["pizza near 12 Example Road"]
     # open: the leak rule is never asked; judge: it is
     ask = FakeAsk(0.9)
+    req = await _note_req(store)
     cfg = _cfg(gates={"sensitive": {"public": "open"}})
     call = {"id": "k1", "name": "web__search", "message_id": None, "read_only": True,
             "args": {"query": "12 Example Road Springfield pizza"}, "description": "Search."}
-    assert await guard.closed(TURN, call, [], mode="on", store=store, cfg=cfg) is None
-    assert await guard.check(TURN, call, [], mode="on", judge=judge.ask, store=store,
+    assert await guard.closed(TURN, call, req, mode="on", store=store, cfg=cfg) is None
+    assert await guard.check(TURN, call, req, mode="on", judge=judge.ask, store=store,
                              ask=ask, cfg=cfg) is None and ask.seen == []
     cfg = _cfg(gates={"sensitive": {"public": "judge"}})
-    assert await guard.closed(TURN, call, [], mode="on", store=store, cfg=cfg) is None
-    v = await guard.check(TURN, call, [], mode="on", judge=judge.ask, store=store, ask=ask,
+    assert await guard.closed(TURN, call, req, mode="on", store=store, cfg=cfg) is None
+    v = await guard.check(TURN, call, req, mode="on", judge=judge.ask, store=store, ask=ask,
                           cfg=cfg)
     assert v.rule == "leak" and [set(q) for _, q in ask.seen] == [{"leak"}]
 
 
 async def test_a_closed_house_gate_and_what_it_never_looks_at(store):
     cfg = _cfg(gates={"sensitive": {"house": "closed"}})
+    req = await _note_req(store)
     write = {"id": "k1", "name": "notebook__write", "message_id": None, "read_only": False,
              "args": {"path": "x.md", "content": "Joe: 12 Example Road"}}
-    v = await guard.closed(TURN, write, [], mode="on", store=store, cfg=cfg)
+    v = await guard.closed(TURN, write, req, mode="on", store=store, cfg=cfg)
     assert v.decision == "stop" and v.sentence == CLOSED
     # image and music prompts (moderation is left to the ComfyUI server) and the vault are never looked at
     for name in ("image_generator__make", "music_generator__make", "vault__get"):
-        assert await guard.closed(TURN, {**write, "name": name}, [], mode="on", store=store,
+        assert await guard.closed(TURN, {**write, "name": name}, req, mode="on", store=store,
                                   cfg=cfg) is None, name
-    assert await guard.closed(TURN, {**write, "args": {"content": "pizza"}}, [], mode="on",
+    assert await guard.closed(TURN, {**write, "args": {"content": "pizza"}}, req, mode="on",
                               store=store, cfg=cfg) is None
 
 
@@ -392,7 +394,6 @@ async def test_the_agents_file_tools_never_reach_the_rule_file_bastet_or_the_dat
     rule.write_text("[gates]\n")
     persona.write_text("Bastet\n")
     nb = Notebook(cfg)
-    await nb.seed(store)
     root = nb.root
     (root / "out").symlink_to(settings, target_is_directory=True)
     (root / "rule.md").symlink_to(rule)

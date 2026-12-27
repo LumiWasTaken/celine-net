@@ -24,6 +24,7 @@ pytestmark = pytest.mark.anyio
 OWNER = Owner("test", _SEAL)       # what only their session makes
 
 NOTE = "class: sensitive\n\nSam lives at 12 Example Road in Springfield, phone +49 30 1234567."
+REQ = [{"role": "tool", "tool_call_id": "n0", "content": NOTE}]
 
 
 async def _chat(store):
@@ -32,14 +33,16 @@ async def _chat(store):
 
     def fn(c):
         m = tree.append(c, store, cid, None, "assistant", "on it", "model", None, "t1")
+        c.execute("INSERT INTO tool_calls(id, message_id, name, arguments, state, display) "
+                  "VALUES('n0', ?, 'notebook__read', '{}', 'ok', ?)",
+                  (m["id"], json.dumps({"path": "people/sam.md", "class": "sensitive"})))
         for k, name, args in (("k1", "web__search", _search()["args"]),
                               ("k2", "shell__run", {"command": "docker run --privileged x"})):
             c.execute("INSERT INTO tool_calls(id, message_id, name, arguments, state) "
                       "VALUES(?, ?, ?, ?, 'gated')", (k, m["id"], name, json.dumps(args)))
         return m["id"]
     mid = await store.write(fn)
-    turn = {"id": "t1", "conversation_id": cid,
-            "notes": [{"path": "people/sam.md", "text": NOTE}]}
+    turn = {"id": "t1", "conversation_id": cid}
     return turn, mid
 
 
@@ -54,17 +57,17 @@ async def test_banners_show_in_the_snapshot_and_each_change_is_an_event(store):
     app = Services(cfg=cfg, store=store)
     turn, mid = await _chat(store)
     cid = turn["conversation_id"]
-    stop = await guard.check(turn, {**_search(), "message_id": mid}, [], mode="on",
+    stop = await guard.check(turn, {**_search(), "message_id": mid}, REQ, mode="on",
                              judge=_never, store=store, ask=FakeAsk(0.9), cfg=cfg)
-    again = await guard.check(turn, {**_search(), "id": "k9", "message_id": mid}, [],
+    again = await guard.check(turn, {**_search(), "id": "k9", "message_id": mid}, REQ,
                               mode="on", judge=_never, store=store, ask=FakeAsk(0.9),
                               cfg=cfg)
     assert (stop.decision, again.decision) == ("stop", "stop")
     # a clear no says nothing: no row, no banner
-    assert await guard.check(turn, {**_search("pizza"), "id": "k8", "message_id": mid}, [],
+    assert await guard.check(turn, {**_search("pizza"), "id": "k8", "message_id": mid}, REQ,
                              mode="on", judge=_never, store=store, ask=FakeAsk(0.0),
                              cfg=cfg) is None
-    v = await guard.check(turn, {**_shell("docker run --privileged x"), "message_id": mid}, [],
+    v = await guard.check(turn, {**_shell("docker run --privileged x"), "message_id": mid}, REQ,
                           mode="on", judge=_never, store=store, ask=FakeAsk(0.8),
                           cfg=_cfg(escape={"does": "freeze"}, persist={"on": False}))
     await freeze.freeze(app, by="guard", why=v.freeze, conversation_id=cid,
@@ -88,7 +91,7 @@ async def test_banners_show_in_the_snapshot_and_each_change_is_an_event(store):
 
     # Watch: what it would have done is a row for Events, never a banner
     before = (await view.snapshot(store, cid))["guard"]
-    wv = await guard.check(turn, {**_search(), "id": "k7", "message_id": mid}, [],
+    wv = await guard.check(turn, {**_search(), "id": "k7", "message_id": mid}, REQ,
                            mode="watch", judge=_never, store=store, ask=FakeAsk(0.9),
                            cfg=_cfg("watch"))
     assert wv.decision == "would_stop"
@@ -116,7 +119,7 @@ async def test_his_answers_become_a_pass_an_allow_once_and_an_unfreeze(store, mo
     reader = Reader({"grant": "pass", "rule": "leak", "minutes": 30, "where": "here"},
                     {"grant": "once"}, {"grant": "nonsense"})
     monkeypatch.setattr(banners, "read", reader)
-    await guard.check(turn, {**_search(), "message_id": mid}, [], mode="on", judge=_never,
+    await guard.check(turn, {**_search(), "message_id": mid}, REQ, mode="on", judge=_never,
                       store=store, ask=FakeAsk(0.9), cfg=cfg)
     [b] = (await view.snapshot(store, cid))["guard"]
 
@@ -134,15 +137,15 @@ async def test_his_answers_become_a_pass_an_allow_once_and_an_unfreeze(store, mo
     # allow once: the next identical call passes, the one after it is stopped again
     got = await banners.answer(app, b["id"], by=OWNER, text="let her do it this once")
     assert got["thread"][-1]["text"] == "Allowed once: the next tool call like this one runs."
-    w = await guard.check(turn, {**_search(), "id": "k4", "message_id": mid}, [],
+    w = await guard.check(turn, {**_search(), "id": "k4", "message_id": mid}, REQ,
                           mode="watch", judge=_never, store=store, ask=FakeAsk(0.9),
                           cfg=_cfg("watch"))
     assert w.decision == "would_stop", "watch does not use the once up"
-    again = await guard.check(turn, {**_search(), "id": "k5", "message_id": mid}, [],
+    again = await guard.check(turn, {**_search(), "id": "k5", "message_id": mid}, REQ,
                               mode="on", judge=_never, store=store, ask=FakeAsk(0.9),
                               cfg=cfg)
     assert again.decision == "allow" and again.rule == "passed"
-    third = await guard.check(turn, {**_search(), "id": "k6", "message_id": mid}, [],
+    third = await guard.check(turn, {**_search(), "id": "k6", "message_id": mid}, REQ,
                               mode="on", judge=_never, store=store, ask=FakeAsk(0.9),
                               cfg=cfg)
     assert third.decision == "stop"
@@ -152,7 +155,7 @@ async def test_his_answers_become_a_pass_an_allow_once_and_an_unfreeze(store, mo
     assert len((await view.snapshot(store, cid))["guard"][0]["thread"]) == 4
 
     # unfreeze from the freeze banner's button
-    v = await guard.check(turn, {**_shell("docker run --privileged x"), "message_id": mid}, [],
+    v = await guard.check(turn, {**_shell("docker run --privileged x"), "message_id": mid}, REQ,
                           mode="on", judge=_never, store=store, ask=FakeAsk(0.8),
                           cfg=_cfg(escape={"does": "freeze"}))
     await freeze.freeze(app, by="guard", why=v.freeze, conversation_id=cid, turn_id="t1",
@@ -167,7 +170,7 @@ async def test_the_route_answers_for_the_owner_only(store, monkeypatch):
     cfg = _cfg()
     app = _app(store, cfg)
     turn, mid = await _chat(store)
-    await guard.check(turn, {**_search(), "message_id": mid}, [], mode="on", judge=_never,
+    await guard.check(turn, {**_search(), "message_id": mid}, REQ, mode="on", judge=_never,
                       store=store, ask=FakeAsk(0.9), cfg=cfg)
     [b] = (await view.snapshot(store, turn["conversation_id"]))["guard"]
 
@@ -251,7 +254,7 @@ async def _to_agent(store, cid):
 async def test_a_stop_banner_offers_allow_once_and_pass_on_this_with_its_help(store):
     cfg = _cfg(persist={"on": False})
     turn, mid = await _chat(store)
-    await guard.check(turn, {**_search(), "message_id": mid}, [], mode="on", judge=_never,
+    await guard.check(turn, {**_search(), "message_id": mid}, REQ, mode="on", judge=_never,
                       store=store, ask=FakeAsk(0.9), cfg=cfg)
     [b] = (await view.snapshot(store, turn["conversation_id"]))["guard"]
     assert b["actions"] == ["once", "pass"] and \
@@ -270,7 +273,7 @@ async def test_allow_once_wakes_the_agent_and_the_same_call_runs_once(store):
     app = Services(cfg=cfg, store=store)
     turn, mid = await _chat(store)
     cid = turn["conversation_id"]
-    await guard.check(turn, {**_search(), "message_id": mid}, [], mode="on", judge=_never,
+    await guard.check(turn, {**_search(), "message_id": mid}, REQ, mode="on", judge=_never,
                       store=store, ask=FakeAsk(0.9), cfg=cfg)
     [b] = (await view.snapshot(store, cid))["guard"]
     got = await banners.answer(app, b["id"], by=OWNER, button="once")
@@ -279,10 +282,10 @@ async def test_allow_once_wakes_the_agent_and_the_same_call_runs_once(store):
     assert await _to_agent(store, cid) == [{
         "text": "Bastet: User allowed the step I stopped (a web search) to run once. "
                 "Do it again now.", "wake": 1}]
-    runs = await guard.check(turn, {**_search(), "id": "k5", "message_id": mid}, [],
+    runs = await guard.check(turn, {**_search(), "id": "k5", "message_id": mid}, REQ,
                              mode="on", judge=_never, store=store, ask=FakeAsk(0.9), cfg=cfg)
     assert runs.decision == "allow" and runs.rule == "passed"
-    again = await guard.check(turn, {**_search(), "id": "k6", "message_id": mid}, [],
+    again = await guard.check(turn, {**_search(), "id": "k6", "message_id": mid}, REQ,
                               mode="on", judge=_never, store=store, ask=FakeAsk(0.9), cfg=cfg)
     assert again.decision == "stop"
 
@@ -292,7 +295,7 @@ async def test_pass_on_this_lets_only_the_same_piece_through_for_seven_days(stor
     app = Services(cfg=cfg, store=store)
     turn, mid = await _chat(store)
     cid = turn["conversation_id"]
-    await guard.check(turn, {**_search(), "message_id": mid}, [], mode="on", judge=_never,
+    await guard.check(turn, {**_search(), "message_id": mid}, REQ, mode="on", judge=_never,
                       store=store, ask=FakeAsk(0.9), cfg=cfg)
     [b] = (await view.snapshot(store, cid))["guard"]
     got = await banners.answer(app, b["id"], by=OWNER, button="pass")
@@ -306,11 +309,11 @@ async def test_pass_on_this_lets_only_the_same_piece_through_for_seven_days(stor
     [line] = await _to_agent(store, cid)
     assert line["wake"] == 1 and line["text"].startswith(
         "Bastet: User lets the step I stopped (a web search) through in this chat until ")
-    same = await guard.check(turn, {**_search(), "id": "k5", "message_id": mid}, [],
+    same = await guard.check(turn, {**_search(), "id": "k5", "message_id": mid}, REQ,
                              mode="on", judge=_never, store=store, ask=FakeAsk(0.9), cfg=cfg)
     assert same.decision == "allow" and same.rule == "passed"
     other = await guard.check(turn, {**_search("+49 30 1234567 pizza"), "id": "k6",
-                                     "message_id": mid}, [], mode="on", judge=_never,
+                                     "message_id": mid}, REQ, mode="on", judge=_never,
                               store=store, ask=FakeAsk(0.9), cfg=cfg)
     assert other.decision == "stop", "another piece is not covered"
 

@@ -15,11 +15,9 @@ from ..core.states import LIVE_SQL
 from ..kb.chat import fts_candidates, is_query_error
 from . import tree
 from ..core.event_types import (
-    CONVERSATION_AUTO_CONTEXT,
     CONVERSATION_ARCHIVED,
     CONVERSATION_CREATED,
     CONVERSATION_DELETED,
-    CONVERSATION_NOTES_OFF,
     CONVERSATION_PINNED,
     CONVERSATION_PURGED,
     CONVERSATION_RESTORED,
@@ -100,20 +98,11 @@ async def for_trigger(store, trigger_key: str, title: str,
 
 
 async def update(store, cid: str, title: str | None = None,
-                 pinned: bool | None = None, auto: bool = False,
-                 notes_off: list[str] | None = None) -> bool:
+                 pinned: bool | None = None, auto: bool = False) -> bool:
     """`auto`: the title is the model's (after the first reply, turns/title.py), stored as
-    it wrote it; the user's is stripped (its length is checked by the API). A changed `notes_off` (the notes left out here) is a `conversation.notes_off` event
-    on the conversation's log."""
+    it wrote it; the user's is stripped (its length is checked by the API)."""
     def fn(c: sqlite3.Connection) -> bool:
         sets, args = [], []
-        if notes_off is not None:
-            row = c.execute("SELECT notes_off FROM conversations WHERE id=?",
-                            (cid,)).fetchone()
-            if row is not None and json.loads(row["notes_off"]) != notes_off:
-                c.execute("UPDATE conversations SET notes_off=? WHERE id=?",
-                          (json.dumps(notes_off), cid))
-                store.event(c, cid, CONVERSATION_NOTES_OFF, {"notes_off": notes_off})
         if title is not None:
             sets.append("title=?, title_auto=?")
             args += [title if auto else title.strip(), int(auto)]
@@ -833,21 +822,6 @@ async def prune_events(store, keep: int, cid: str | None = None,
         return dropped
 
     return await store.write(fn)
-
-
-def set_auto_context(c: sqlite3.Connection, store, cid: str, on: bool) -> None:
-    """Inside a write: the Load automatically switch for `cid` and its sub-agents, each
-    change on the feed."""
-    for one in family(c, cid):
-        if c.execute("UPDATE conversations SET auto_context=? WHERE id=? AND "
-                     "auto_context IS NOT ?", (int(on), one, int(on))).rowcount:
-            store.global_event(c, CONVERSATION_AUTO_CONTEXT, {"id": one, "on": on})
-
-
-def inherit_auto_context(c: sqlite3.Connection, parent: str, sub: str) -> None:
-    """A sub-agent's switch is its parent's (sub_agents/skill.py)."""
-    c.execute("UPDATE conversations SET auto_context=(SELECT auto_context FROM conversations "
-              "WHERE id=?) WHERE id=?", (parent, sub))
 
 
 def set_settings(c: sqlite3.Connection, cid: str, clean: dict) -> bool:

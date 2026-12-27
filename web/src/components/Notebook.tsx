@@ -28,7 +28,7 @@ import './Notebook.css'
 
 /** a note as the tree has it: when it last changed and the line its index keeps of it */
 type Node = NotebookNode & { updated_at?: string; line?: string | null }
-type Note = { path: string; name: string; label: string; folder: string; line: string | null; updated_at: string; locked: boolean; config: boolean }
+type Note = { path: string; name: string; label: string; folder: string; line: string | null; updated_at: string; locked: boolean }
 type Row = { key: string; head: string; n: number } | { key: string; note: Note }
 type Ask =
   | { kind: 'new-note'; folder: string }
@@ -50,7 +50,7 @@ function notesOf(nodes: Node[], out: Note[] = []): Note[] {
   for (const n of nodes) {
     if (n.kind === 'dir') notesOf(n.children ?? [], out)
     else out.push({ path: n.path, name: bare(n.name), label: n.label ?? bare(n.name), folder: parentOf(n.path), line: n.line ?? null, updated_at: n.updated_at ?? '',
-                    locked: !!n.protected || !!n.virtual, config: n.owner === 'config' || !!n.virtual })
+                    locked: !!n.protected || !!n.virtual })
   }
   return out
 }
@@ -116,8 +116,8 @@ export function Notebook({ active, note, edit, history }: { active: boolean; not
   const noteMenu = (n: Note): MenuItem[] => {
     const base: MenuItem[] = [{ label: 'Open', icon: ArrowUpRight, onSelect: () => goNote(n.path) }]
     if (n.path.startsWith('tools/')) return base
-    const readOnly: MenuItem = { label: 'Read-only', icon: Lock, current: n.locked, disabled: n.config,
-                                 title: n.config ? 'Read-only' : undefined, onSelect: () => void act(notebookApi.protect(n.path, !n.locked)) }
+    const readOnly: MenuItem = { label: 'Read-only', icon: Lock, current: n.locked,
+                                 onSelect: () => void act(notebookApi.protect(n.path, !n.locked)) }
     if (n.locked) return [...base, readOnly]
     return [...base,
       { label: 'Edit', icon: Pencil, onSelect: () => goNote(n.path, { edit: true }) },

@@ -73,16 +73,16 @@ async def test_an_unknown_template_is_refused_with_the_ones_the_agent_has(store)
     assert refusal == "There is no agent template 'nope' in templates/. Yours: Web scout."
 
 
-async def test_the_agents_prompt_is_the_same_after_it_writes_an_always_note(store):
-    """The notes it always carries go in a turn's tail (turns/prompt.py tail_parts), so
-    the system prompt reads the same before and after a note write."""
+async def test_the_agents_prompt_is_the_same_after_it_writes_a_note(store):
+    """Notes live on disk and are pulled by tools, so the system prompt reads the same
+    before and after a note write."""
     cfg = load()
     reg = make_app(cfg, store).state.services.registry
-    await write_notes(store, cfg, {"style.md": "load: always\n\nShort sentences."})
+    await write_notes(store, cfg, {"style.md": "Short sentences."})
     chat = await conversations.create(store, "chat")
     first = await _prompt(cfg, reg, store, chat)
     assert "Short sentences." not in first
-    await write_notes(store, cfg, {"style.md": "load: always\n\nLong sentences."})
+    await write_notes(store, cfg, {"style.md": "Long sentences."})
     assert await _prompt(cfg, reg, store, chat) == first
 
 

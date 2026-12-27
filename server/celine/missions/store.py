@@ -16,9 +16,8 @@ from ..core.event_types import MISSION_STATE
 FIELDS = ("name", "terminal", "brief", "artifact", "report_to", "until", "min_until", "wake_id",
           "check_in", "status", "note", "held_seconds", "started_by")
 # what a row reads of its conversation: an unnamed mission is named as a chat is (the
-# title role, after its first reply), and the automatic context switch is the
-# conversation's (api/context.py)
-_SELECT = ("SELECT m.*, c.title, c.title_auto, c.auto_context, c.created_at, c.updated_at, "
+# title role, after its first reply)
+_SELECT = ("SELECT m.*, c.title, c.title_auto, c.created_at, c.updated_at, "
            "c.trashed_at, c.archived_at, p.text AS plan, p.steps AS steps "
            "FROM missions m JOIN conversations c ON c.id = m.conversation_id "
            "LEFT JOIN plans p ON p.conversation_id = m.conversation_id ")
@@ -83,8 +82,7 @@ def state_event(row: dict) -> dict:
             "name": row.get("name"), "status": row.get("status"), "note": row.get("note"),
             "until": row.get("until"), "min_until": row.get("min_until"),
             "check_in": row.get("check_in"), "artifact": row.get("artifact"),
-            "steps": row.get("steps") or [], "step": row.get("step"),
-            "auto_context": bool(row.get("auto_context", True))}
+            "steps": row.get("steps") or [], "step": row.get("step")}
 
 
 async def create(store, cid: str, fields: dict) -> None:
@@ -148,7 +146,6 @@ def _view(r) -> dict:
                        None)
     if row.pop("title_auto") and row["title"]:
         row["name"] = row["title"]
-    row["auto_context"] = bool(row["auto_context"])
     return row
 
 

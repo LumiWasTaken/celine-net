@@ -84,19 +84,6 @@ async def test_the_block_shows_the_agents_status_and_when_it_set_it(store):
     assert "\nyour status: \U0001f50d\U0001f4da, set 6 hours ago" in user
 
 
-async def test_no_block_with_automatic_context_off(store):
-    cfg = load()
-    _, reg = await _agent(store, cfg)
-    off = await conversations.create(store)
-    await store.write(lambda c: c.execute(
-        "UPDATE conversations SET auto_context=0 WHERE id=?", (off,)))
-    await store.write(lambda c: c.execute(
-        "INSERT INTO messages(id, conversation_id, role, content, created_at) "
-        "VALUES('m1', ?, 'user', 'hi', ?)", (off, T0.isoformat())))
-    ctx = ToolContext(off, "t", "", store, cfg, None)  # type: ignore[arg-type]
-    assert await reg.message_context(ctx, {"id": "m1", "role": "user", "content": "hi"}) is None
-
-
 async def test_mind_switched_off_here_skips_block_and_appraisal(store):
     from celine.backends.llm import LLM
     from celine.skills.gating import set_override

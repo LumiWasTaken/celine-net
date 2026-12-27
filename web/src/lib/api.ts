@@ -353,8 +353,6 @@ export type Message = {
   author?: 'user' | 'model' | 'intercom'
   /** on every user-role message: the intercom message it was delivered from */
   intercom?: Intercom | null
-  /** its reply kept as a sample of its voice ("More like this") */
-  sample?: boolean
   /** `quiet`: a reply of a turn that shows only its tool calls */
   meta: { quiet: boolean }
 }
@@ -543,8 +541,6 @@ export type Snapshot = {
     kind?: ConversationSummary['kind']
     /** the app path that shows it: a chat, a mission, a task's or a run's page */
     link?: string | null
-    /** the notes left out here (PATCH notes_off) */
-    notes_off?: string[]
     /** the hold that keeps a queued turn of it aside now (server/celine/hold.py): frozen,
         or paused while none of the agent's models answers; null when its turns may run */
     held: 'frozen' | 'paused' | null
@@ -592,14 +588,17 @@ export type SentRequest = {
   body: { messages?: { role: string; content: unknown; name?: string; tool_name?: string }[]; tools?: { function?: { name?: string } }[] } & Record<string, unknown>
 }
 
-/** GET /conversations/{cid}/context: blocks in order persona, talk, about, notes, tools, history */
+/** GET /conversations/{cid}/context: blocks in order persona, talk, about, tools, history */
 export type ContextView = {
   window: number
-  blocks: { name: 'persona' | 'talk' | 'about' | 'notes' | 'tools' | 'history'; tokens: number }[]
-  notes: { path: string; tokens: number; state: 'included' | 'off'; why: string | null }[]
+  blocks: { name: 'persona' | 'talk' | 'about' | 'tools' | 'history'; tokens: number }[]
   tools: number
-  /** the Load automatically switch */
-  auto_context: boolean
+}
+
+/** its mood and the time since the last talk, for the message a reply answers (skills/mind.py) */
+export type OnItsMind = {
+  mood: string | null
+  gap: string | null
 }
 
 export const RUNNING: TurnState[] = ['queued', 'preparing', 'streaming', 'tools']
@@ -626,7 +625,7 @@ export type NotebookNode = {
   kind: 'dir' | 'file'
   bytes?: number
   protected?: boolean
-  owner?: 'config' | 'marked' | 'generated' | null
+  owner?: 'marked' | 'generated' | null
   virtual?: boolean
   /** a guide's skill label (tools/) */
   label?: string
@@ -680,9 +679,6 @@ export const conversationApi = {
   /** its last reply carried on, as a new version of it; `refused` says why not */
   continueMessage: (id: string, message_id: string) =>
     post<{ message_id: string; turn_id: string; seq: number } | { refused: string }>(`/conversations/${id}/messages/${message_id}/continue`),
-  /** its reply as a sample of its voice in its notebook (on), or out of it again */
-  sample: (id: string, message_id: string, on: boolean) =>
-    request<{ sample: boolean }>(`/conversations/${id}/messages/${message_id}/voice-sample`, { method: on ? 'PUT' : 'DELETE' }),
   /** your next message as the model writes it in your voice, from what you typed
    *  (`start`) on; nothing is sent */
   impersonate: (id: string, start = '') =>
@@ -699,11 +695,12 @@ export const conversationApi = {
   /** every request that streamed into this step, as it went out */
   requests: (id: string, message_id: string) =>
     request<{ requests: SentRequest[] }>(`/conversations/${id}/messages/${message_id}/requests`),
-  /** what the next request would hold, measured per block, and its notes with their state */
+  /** the context block of the message a reply (`message_id`, its first step) answers */
+  replyContext: (id: string, message_id: string) =>
+    request<{ text: string; report: { mind?: OnItsMind } }>(
+      `/conversations/${encodeURIComponent(id)}/messages/${encodeURIComponent(message_id)}/context`),
+  /** what the next request would hold, measured per block */
   context: (id: string) => request<ContextView>(`/conversations/${id}/context`),
-  /** the notes left out of this conversation (the whole list) */
-  setNotesOff: (id: string, notes_off: string[]) =>
-    request<{ ok: true }>(`/conversations/${id}`, json('PATCH', { notes_off })),
   /** gone for good, with everything after it in its branch */
   remove: (id: string, message_id: string) =>
     del<{ message_ids: string[]; active_leaf_id: string | null }>(`/conversations/${id}/messages/${message_id}`),

@@ -28,11 +28,11 @@ Modes (who asks):
 - "dry"        /usage: computes, writes nothing, calls no model.
 
 The turn's app state (turns/prompt.py tail_parts: the date, the time now, where else it
-works, its plan, what is down, its notebook's index, the notes it always carries)
+works, its plan, what is down, and the core skills' live state)
 is written once on the user message the turn answers (`message_context.tail`, as its
 parts) and sent before the user's text inside `<system-reminder>...</system-reminder>`
-in every later request, together with any `message_context.text` block. The date, the
-index and each note go where they differ from the reminder before in view (tail_wire),
+in every later request, together with any `message_context.text` block. The date goes
+where it differs from the reminder before in view (tail_wire),
 every other part always: a stored tail never changes, so every request starts with the
 bytes of the one before.
 
@@ -287,7 +287,7 @@ class _Item:
             self.content = time_line(m, tz) + header(m.get("intercom"), user, tz) \
                 + self.content
         # Dynamic app context stays on the wire, but is not user-authored evidence for a
-        # compaction summary ([your memory], [your mind], and any skill's block).
+        # compaction summary ([your mind] and any skill's block).
         self.summary_body = self.content
         self.body = self.content
         self.context_block = (m.get("context") or "") \
@@ -310,21 +310,14 @@ class _Item:
                 "attachments": self.attachments, "calls": self.calls}
 
 
-def tail_wire(cfg, parts: list[list], seen: dict, off) -> str:
+def tail_wire(cfg, parts: list[list], seen: dict) -> str:
     """A stored tail (turns/prompt.py tail_parts) as it goes after its message, given
     what the tails before it in view sent (`seen`, updated here): a SENT_ONCE part goes
-    when it reads differently from the last one sent, a note when it is new or changed,
-    every other part always. `off`: the notes the user left out of this conversation."""
-    from ..skills.notebook import notes_part
-    from .prompt import NOTES, SENT_ONCE
+    when it reads differently from the last one sent, every other part always."""
+    from .prompt import SENT_ONCE
     out = []
     for key, value in parts:
-        if key == NOTES:
-            new = {p: t for p, t in value.items()
-                   if p not in off and seen.get(f"note:{p}") != t}
-            seen.update({f"note:{p}": t for p, t in new.items()})
-            value = notes_part(cfg, new, off) if new else None
-        elif key in SENT_ONCE:
+        if key in SENT_ONCE:
             value, seen[key] = (None if seen.get(key) == value else value), value
         if value:
             out.append(value)
@@ -396,11 +389,10 @@ class _Plan:
         `<system-reminder>` before the user's own text (`it.body`). After a summary
         moves the view's start, the tail that is first now carries all of it again."""
         seen: dict = {}
-        off = self.view.get("notes_off") or ()
         for it in self.items:
             if it.role != "user":
                 continue
-            tail = tail_wire(self.cfg, it.tail, seen, off) if it.tail else ""
+            tail = tail_wire(self.cfg, it.tail, seen) if it.tail else ""
             rem = wrap_reminder(it.context_block, tail)
             content = f"{rem}\n\n{it.body}" if rem else it.body
             if content != it.content:

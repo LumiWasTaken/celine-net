@@ -1,5 +1,5 @@
-"""The Context tab: the notes it always carries count in the Notebook row, not in the
-conversation."""
+"""The Context tab: persona, tools and history blocks, with unpulled notes on disk
+left out until a tool reads them."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -15,12 +15,12 @@ from settings_fixtures import client, make_app, scratch
 pytestmark = pytest.mark.anyio
 
 
-async def test_always_notes_count_as_notes(tmp_path, monkeypatch, store):
+async def test_the_context_tab_counts_persona_tools_and_history(tmp_path, monkeypatch, store):
     scratch(tmp_path, monkeypatch)
     cfg = boot.load()
     note = cfg.agent.notebook / "lore" / "sea.md"
     note.parent.mkdir(parents=True, exist_ok=True)
-    text = "load: always\n\n" + "The sea by the house is grey. " * 40
+    text = "The sea by the house is grey. " * 40
     note.write_text(text)
     await notebook_index.upsert(store, "lore/sea.md", "a note", len(text), text)
     cid = await conversations.create(store)
@@ -30,8 +30,7 @@ async def test_always_notes_count_as_notes(tmp_path, monkeypatch, store):
         bound=lambda cid, **_: Model(window=65_536), llm=None, _tg=None)
     async with client(app) as api:
         ctx = (await api.get(f"/api/conversations/{cid}/context")).json()
+    assert [b["name"] for b in ctx["blocks"]] == ["persona", "talk", "about", "tools", "history"]
+    assert "notes" not in ctx and "auto_context" not in ctx
     blocks = {b["name"]: b["tokens"] for b in ctx["blocks"]}
-    listed = sum(n["tokens"] for n in ctx["notes"] if n["state"] == "included")
-    assert any(n["path"] == "lore/sea.md" and n["state"] == "included" for n in ctx["notes"])
-    assert listed > 300 and blocks["notes"] >= listed
-    assert blocks["history"] < listed, "the note is not counted as the conversation"
+    assert blocks["history"] < 100, "an unpulled note on disk is not in the conversation"

@@ -7,7 +7,6 @@ from __future__ import annotations
 import pytest
 from chat_fixtures import user_says
 from compaction_fixtures import Arch, Model
-from notes_fixtures import write_notes
 from settings_fixtures import make_app
 from test_turn_loop import Replies
 
@@ -84,44 +83,17 @@ def _said(chat, turn: int = -1) -> str:
     return [m for m in chat.turns[turn][0] if m["role"] == "user"][-1]["content"]
 
 
-async def test_an_always_loaded_note_is_written(chat):
-    """The notes it always carries go with the message, once: a turn after a note
-    changed sends that note again, a turn after nothing changed sends none, and the
-    system prompt holds none."""
-    await write_notes(chat.store, chat.cfg, {
-        "style.md": "load: always\n\nShort sentences.",
-        "food.md": "load: always\n\nNo olives."})
+async def test_date_goes_once_and_time_every_turn(chat):
     await chat.say("one")
-    assert "Short sentences." in _said(chat) and "No olives." in _said(chat)
-    assert "Short sentences." not in chat.turns[-1][0][0]["content"], "the system prompt"
-    await write_notes(chat.store, chat.cfg, {"style.md": "load: always\n\nLong sentences."})
+    assert "Today is" in _said(chat) and "Now it is [" in _said(chat)
     await chat.say("two")
     chat.held()
-    assert "Long sentences." in _said(chat) and "No olives." not in _said(chat)
-    await chat.say("three")
-    chat.held()
-    assert "[your notes]" not in _said(chat) and "Today is" not in _said(chat)
-    assert "Now it is [" in _said(chat), "the time goes every turn"
+    assert "Today is" not in _said(chat) and "Now it is [" in _said(chat)
 
 
-async def test_a_note_is_left_out_of_the_chat(chat):
-    """The user's switch (Context, a note off here) is a setting: the note leaves every
-    tail in view."""
-    await write_notes(chat.store, chat.cfg, {
-        "style.md": "load: always\n\nShort sentences.",
-        "food.md": "load: always\n\nNo olives."})
-    await chat.say("one")
-    await chat.store.write(lambda c: c.execute(
-        "UPDATE conversations SET notes_off='[\"food.md\"]' WHERE id=?", (chat.cid,)))
-    await chat.say("two")
-    whole = str(chat.turns[-1][0])
-    assert "No olives." not in whole and "Short sentences." in whole
-
-
-async def test_a_summary_inside_a_turn_leaves_the_notes_in_view(chat):
+async def test_a_summary_inside_a_turn_leaves_the_date_in_view(chat):
     """After a summary moved the start of the view, the tail that is first there carries
-    the notes and the date whole."""
-    await write_notes(chat.store, chat.cfg, {"style.md": "load: always\n\nShort sentences."})
+    the date again."""
     chat.reg.add(Arch(lines=100))
     chat.backend = Searching(window=60_000)
     for n in range(40):
@@ -130,8 +102,8 @@ async def test_a_summary_inside_a_turn_leaves_the_notes_in_view(chat):
             break
     assert chat.backend.summaries, "a summary was made"
     first = next(m for m in chat.turns[-1][0] if m["role"] == "user")["content"]
-    assert "Short sentences." in first and "Today is" in first
-    assert "Short sentences." not in str(chat.backend.summaries[-1]), "a summary reads no tail"
+    assert "Today is" in first
+    assert "Today is" not in str(chat.backend.summaries[-1]), "a summary reads no tail"
 
 
 async def test_a_skill_is_switched_off_and_on(chat):

@@ -95,7 +95,7 @@ async def writable(request: Request, cid: str) -> None:
     await store.ensure_writable(store_of(request), cid)
 
 
-BLOCKS = ("persona", "talk", "about", "notes", "tools", "history")
+BLOCKS = ("persona", "talk", "about", "tools", "history")
 
 
 @router.get("/conversations/{cid}/context")
@@ -103,24 +103,18 @@ async def what_she_sees(request: Request, cid: str) -> dict:
     """The next request of this conversation as a turn would build it now, measured in
     tokens, without a model call (turns/context.py, mode "dry", the same estimate
     /usage uses): {window, blocks: [{name, tokens}] (persona, talk: the lines about
-    where it is and how it talks, about: what the user wrote about themselves, notes:
-    the notes it always carries, as a turn's tail sends them once, tools: the skill
-    index, the skills' fragments and the tool schemas, history: the rest of the request
-    estimate (the messages sent with their stored tails, and the summary), so the blocks
-    add up to the estimate the compaction check uses), notes: [{path, tokens, state, why}] (the notes it always carries: included,
-    or off here), tools: how many, auto_context: the Load automatically switch
-    (api/context.py)}."""
+    where it is and how it talks, about: what the user wrote about themselves, tools:
+    the skill index, the skills' fragments and the tool schemas, history: the rest of
+    the request estimate (the messages sent with their stored tails, and the summary),
+    so the blocks add up to the estimate the compaction check uses), tools: how many}."""
     from ..turns.prompt import turn_parts
     from ..turns import context, tokens
     db, cfg = store_of(request), cfg_of(request)
-
-    def who(c):
-        row = c.execute("SELECT auto_context FROM conversations WHERE id=?", (cid,)).fetchone()
-        if row is None:
-            raise NotFound("chat")
-        return bool(row[0])
-    auto = await db.read(who)
-    backend, blocks, tools, carried = await turn_parts(request.app.state.services, cid)
+    exists = await db.read(lambda c: c.execute(
+        "SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone())
+    if exists is None:
+        raise NotFound("chat")
+    backend, blocks, tools, _ = await turn_parts(request.app.state.services, cid)
     system = "\n\n".join(t for _, t in blocks)
     built = await context.build(db, cfg, backend, cid, system=system, tools=tools,
                                 mode="dry")
@@ -129,18 +123,12 @@ async def what_she_sees(request: Request, cid: str) -> dict:
     for name, text in blocks:
         out.setdefault(name, {"name": name, "tokens": 0})["tokens"] += counter.estimate(text)
     out["tools"]["tokens"] += int(p.get("tool_schemas") or 0)
-    from ..skills.notebook import notes_block
-    out["notes"]["tokens"] = counter.estimate(notes_block(cfg, carried.notes) or "") \
-        if "notebook" in carried.skills else 0
     # history is the rest of the request estimate the compaction check uses, so the
     # blocks add up to exactly that number (the per-block estimates of the system text
     # and the request's count differ by the message overhead and rounding)
     out["history"]["tokens"] = max(0, int(p.get("estimate") or 0) - sum(
         b["tokens"] for n, b in out.items() if n != "history"))
-    return {"window": built.window, "blocks": list(out.values()),
-            "notes": [{k: n[k] for k in ("path", "tokens", "state", "why")}
-                      for n in carried.notes],
-            "tools": len(tools), "auto_context": auto}
+    return {"window": built.window, "blocks": list(out.values()), "tools": len(tools)}
 
 
 
@@ -170,30 +158,12 @@ class ConversationPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")   # the kind is fixed at creation
     title: str | None = Field(default=None, max_length=200)
     pinned: bool | None = None
-    notes_off: list[str] | None = Field(default=None, max_length=500)
-
-
-def _note_paths(paths: list[str]) -> list[str]:
-    """Notebook paths as given, each once: relative, no '..', at most 300 characters."""
-    from ..settings.files import Invalid
-    out: list[str] = []
-    for p in paths:
-        p = p.strip().lstrip("/")
-        if not p or len(p) > 300 or ".." in p.split("/"):
-            raise Invalid("notes_off", "notes_off is a list of notebook paths, such as "
-                                       "lore/sea.md.")
-        if p not in out:
-            out.append(p)
-    return out
 
 
 @router.patch("/conversations/{cid}")
 async def patch_conversation(request: Request, cid: str, body: ConversationPatch) -> dict:
-    """The given fields only. `notes_off`: the notes left out here (the whole list); a
-    change is a `conversation.notes_off` event. The kind is fixed at creation."""
-    notes_off = _note_paths(body.notes_off) if body.notes_off is not None else None
-    ok = await store.update(store_of(request), cid, body.title, body.pinned,
-                            notes_off=notes_off)
+    """The given fields only. The kind is fixed at creation."""
+    ok = await store.update(store_of(request), cid, body.title, body.pinned)
     if not ok:
         raise NotFound("chat")
     return {"ok": True}
@@ -488,26 +458,6 @@ async def continue_message(request: Request, cid: str, mid: str) -> dict:
         return {"refused": cfg_of(request).substitute(str(e))}
     request.app.state.services.dispatcher.notify()
     return {"message_id": new, "turn_id": tid, "seq": seq}
-
-
-@router.put("/conversations/{cid}/messages/{mid}/voice-sample")
-async def love_this(request: Request, cid: str, mid: str) -> dict:
-    """"Love this": its reply as a voice sample in samples.md (conversations/
-    samples.py), with the date and the model that wrote it; the note's earlier text is
-    kept as a version. -> {sample: true}."""
-    return {"sample": await _sample(request, cid, mid, True)}
-
-
-@router.delete("/conversations/{cid}/messages/{mid}/voice-sample")
-async def unlove_this(request: Request, cid: str, mid: str) -> dict:
-    """The sample out of the note again. -> {sample: false}."""
-    return {"sample": await _sample(request, cid, mid, False)}
-
-
-async def _sample(request: Request, cid: str, mid: str, on: bool) -> bool:
-    from . import samples
-    await writable(request, cid)
-    return await samples.mark(store_of(request), cfg_of(request), cid, mid, on)
 
 
 class ImpersonateBody(BaseModel):

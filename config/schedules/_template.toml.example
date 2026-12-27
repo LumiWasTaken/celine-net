@@ -27,7 +27,7 @@ on_fail = "retry"                 # when a run fails: "retry" runs it again up t
 #   {{date}} {{day_before}} {{weekday}}  dates of the run
 #   {{username}} {{name}} {{pronouns}}  the user's name, the agent's name and pronouns
 #   {{result:<routine>}}  the answer of another routine from the same night
-#   {{mood}} {{on_mind}} {{tool_failures}} {{voice_counts}}  filled when the run starts
+#   {{mood}} {{tool_failures}} {{voice_counts}}  filled when the run starts
 prompt = """
 What happened in the world on {{day_before}}?
 

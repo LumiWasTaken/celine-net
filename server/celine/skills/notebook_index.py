@@ -3,8 +3,8 @@ text search and its canonical sections (the semantic index's rows,
 skills/notebook_semantic.py), next to the files in the notebook (skills/notebook.py),
 the one notebook. Plain functions over the store.
 
-The canonical cut here is the one thing indexing, fresh scoring and hydration share
-(skills/notebook_semantic.py, skills/recall.py): a note is cut at its `## ` headings,
+The canonical cut here is the one thing indexing and hydration share
+(skills/notebook_semantic.py, skills/notebook.py): a note is cut at its `## ` headings,
 the lines before the first are a section, empty sections are dropped, and a section
 longer than SECTION_CHARS is split on paragraph, then line boundaries, with a small
 deterministic overlap and no lost tail. The identity of a chunk is (path, section
@@ -18,6 +18,7 @@ from __future__ import annotations
 import hashlib
 import re
 import sqlite3
+from pathlib import Path
 
 from ..core.ids import now
 
@@ -258,10 +259,10 @@ async def reconcile(store, root, cfg=None, skip=None) -> dict[str, int]:
     whose file is gone is dropped. `skip(rel)` leaves generated paths (notebook tools/)
     out; dot entries (.versions, .trash, the index) are always skipped. The note text is
     the source of truth, so an equal-length external edit is still seen."""
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
     rows = {r["path"]: r for r in await list(store)}
     added = changed = removed = 0
-    if not root.is_dir():
-        return {"added": 0, "changed": 0, "removed": 0}
     for f in sorted(root.rglob("*")):
         if not f.is_file() or any(part.startswith(".") for part in
                                   f.relative_to(root).parts):

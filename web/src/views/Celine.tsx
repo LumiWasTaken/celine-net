@@ -532,7 +532,7 @@ export function Celine({ active, status, sidebarOpen, onSidebar }: {
                            jobs={{ data: jobList, error: jobs.error, reload: jobs.reload }}
                            open={drawerOpen} onClose={() => setDrawerOpen(false)}
                            draft={newSettings} onDraft={setNewSettings} live={convo.settings}
-                           notesOff={convo.conversation?.notes_off ?? []} turnKey={`${convo.turn?.id}:${convo.turn?.state}`}
+                           turnKey={`${convo.turn?.id}:${convo.turn?.state}`}
                            tab={panelTab} onTab={setPanelTab} artifact={artifact} onArtifact={setArtifact}
                            assistant={name} />
       </div>

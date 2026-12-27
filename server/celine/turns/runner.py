@@ -90,7 +90,7 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
                  "root_message_id": turn["root_message_id"],
                  "max_output_tokens": tokens.result_cap(win, cfg), "read_only": read_only,
                  "time_left": time_left, "carried": carried,
-                 "offered": frozenset(specs), "notes": _carried_notes(carried),
+                 "offered": frozenset(specs),
                  "guides": {}}     # the skills whose guide it reads, tools._with_guide
 
     # where this turn stands: a fresh turn starts at its user message; a resumed or
@@ -361,13 +361,6 @@ async def _stopped(store, tid, cid, token) -> None:
                                reason_code="frozen")
         return
     await turns.transition(store, tid, cid, "aborted")
-
-
-def _carried_notes(carried) -> list[dict]:
-    """The notes the agent carries in full this step, for Bastet's leak rule (guard/facts.py
-    private)."""
-    return [{"path": n["path"], "text": n["text"]} for n in carried.notes
-            if n.get("state") == "included" and n.get("text")]
 
 
 def _with_flags(call: dict, registry) -> dict:

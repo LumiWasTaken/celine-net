@@ -10,9 +10,8 @@
   (code__start, a CLI sub-agent's brief: it runs with a shell and the net), an MCP tool that writes with `sends = "public"` (the default); people: a message
   to anyone but the owner, an MCP tool with `sends = "people"`; everything else stays in
   the house, never looked at by the leak rule (only a closed house gate looks).
-- the private corpus: the notes it carries this turn and the classed results in the
-  request (the owner's own messages are not in it); a piece of it copied into a sink
-  call is what the leak rule asks about.
+- the private corpus: the classed results in the request (the owner's own messages are
+  not in it); a piece of it copied into a sink call is what the leak rule asks about.
 - escape, damage, sites: the command, tool or site that gives the rule a reason to ask.
 persist's matcher (the same thing again, another way) is persist.py.
 """
@@ -131,17 +130,15 @@ class Piece:
 
 
 async def private(store, turn: dict, request: list[dict]) -> list[Private]:
-    """The notes it carries this turn, each with its class, and every classed result in
-    the request; public text is left out."""
-    from ..skills.notebook import class_line
-    out = [Private(n["text"], class_line(n["text"]), n["path"])
-           for n in turn.get("notes") or ()]
+    """Every classed result in the request; public text is left out."""
+    out: list[Private] = []
     tools = {m.get("tool_call_id"): m for m in request or ()
              if m.get("role") == "tool" and m.get("tool_call_id")}
     if tools:
         marks = ",".join("?" * len(tools))
         rows = await store.read(lambda c: c.execute(
-            f"SELECT id, name, display FROM tool_calls WHERE id IN ({marks})",
+            f"SELECT id, name, display FROM tool_calls WHERE id IN ({marks}) "
+            f"ORDER BY rowid",
             list(tools)).fetchall())
         for r in rows:
             d = json.loads(r["display"] or "{}") or {}

@@ -1,18 +1,7 @@
-"""What it carries besides the conversation: the notes it always carries, in the tail of
-a turn (turns/prompt.py tail_parts), and the skills offered here, decided at every turn start by one policy for every
-conversation (`var/settings/context.toml`, copied once from `config/context.toml`, holds
-the memory's numbers, skills/recall.py, and `result_tokens`, the most one tool result
-takes, tokens.result_cap).
-
-Notes, from its notebook: a note whose head has `load: always` and the notes on the user,
-`people/{{username}}.md` and `people/{{username}}-*.md`; one over ALWAYS_MAX bytes
-carries only its head lines and its `!!` lines (head_of) and names notebook__read for
-the rest, its "Love this" samples (conversations/samples.py PATH) aside. Never: a note
-whose `load:` line says off or names only other words, the notes the user left out here
-(`conversations.notes_off`), and anything outside a sub-agent's folder. Any other note
-it reads with notebook__read: the result is the note, and it ages like any other. A
-note whose `keys:` line comes up in the talk brings its matching sections, graded,
-under `[your memory]` (skills/recall.py).
+"""What a turn carries besides the conversation: the skills offered here, decided at
+every turn start by one policy (`var/settings/context.toml`, copied once from
+`config/context.toml`, holds `result_tokens`, the most one tool result takes,
+tokens.result_cap).
 
 Skills, only where skills/places.PLACES offers them: every skill with a tool on. The
 tools array carries the core skills' tools (skills.CORE) with their parameters and every
@@ -22,23 +11,15 @@ prompt as its result (skills/meta.py), and that result ages like any other.
 """
 from __future__ import annotations
 
-import json
-import re
 import sqlite3
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..core.states import LIVE_SQL
-from ..conversations.samples import PATH as SAMPLES   # carried whole, whatever its size
-from ..skills.notebook import carried_text, head_of as note_head, inside, load_of, read_note
 
-DEFAULTS = {"memory_floor": 0.5, "memory_dense_floor": 0.675, "memory_sections": 3,
-            "memory_tokens": 1500, "result_tokens": 10_000}
-WHOLE = ("memory_sections", "memory_tokens", "result_tokens")
-KEY_REPLY = 300          # the characters of its last reply a key is looked for in
-ALWAYS_MAX = 1536        # bytes of an always-loaded note carried whole; past it its head
-OFF_HERE = "left out in this chat"
+DEFAULTS = {"result_tokens": 10_000}
+WHOLE = ("result_tokens",)
 
 
 def shares(cfg) -> dict:
@@ -70,16 +51,6 @@ def share_problem(key: str, value) -> str | None:
     number = isinstance(value, (int, float)) and not isinstance(value, bool)
     if key not in DEFAULTS:
         return f"unknown key {key}, ignored."
-    if key == "memory_floor" and not (number and 0 <= value <= 1):
-        return "memory_floor is a similarity from 0 to 1, such as 0.5."
-    if key == "memory_dense_floor" and not (number and 0 <= value <= 1):
-        return "memory_dense_floor is a similarity from 0 to 1, such as 0.675."
-    if key == "memory_sections" and not (number and value == int(value)
-                                         and 0 <= value <= 20):
-        return "memory_sections is a whole number from 0 to 20, such as 3."
-    if key == "memory_tokens" and not (number and value == int(value)
-                                       and 0 <= value <= 20_000):
-        return "memory_tokens is a whole number of tokens from 0 to 20000, such as 1500."
     if key == "result_tokens" and not (number and value == int(value)
                                        and 1000 <= value <= 200_000):
         return "result_tokens is a whole number of tokens from 1000 to 200000, such as 10000."
@@ -88,80 +59,11 @@ def share_problem(key: str, value) -> str | None:
 
 @dataclass
 class Carried:
-    """One selection. `notes`: {path, text, tokens, state, why} each, state `included`
-    (always carried) or `off` (the user's switch here); `skills`: the skills offered
-    here with a tool on, in registry order; `others`: the skills offered here with every
-    tool off, with why (`off`, `off here`)."""
-    notes: list[dict] = field(default_factory=list)
+    """One selection. `skills`: the skills offered here with a tool on, in registry
+    order; `others`: the skills offered here with every tool off, with why (`off`,
+    `off here`)."""
     skills: list[str] = field(default_factory=list)
     others: dict[str, str] = field(default_factory=dict)
-
-    @property
-    def loaded_notes(self) -> frozenset[str]:
-        return frozenset(n["path"] for n in self.notes if n["state"] == "included")
-
-
-# ---- keys ----------------------------------------------------------------------------
-
-def key_in(text: str, keys: list[str]) -> str | None:
-    """The first of `keys` that appears in `text` as a whole word or phrase, any case
-    and any spaces between its words ("art" is not in "start")."""
-    for k in keys:
-        rx = r"(?<!\w)" + r"\s+".join(map(re.escape, k.split())) + r"(?!\w)"
-        if k.split() and re.search(rx, text, re.I):
-            return k
-    return None
-
-
-# ---- notes ---------------------------------------------------------------------------
-
-_MARKED = re.compile(r"\s*(?:[-*]\s+)?!!")
-
-
-def head_of(text: str, rel: str) -> str:
-    """What it carries of an always-loaded note over ALWAYS_MAX bytes: its head lines
-    (up to the first blank line) and the lines it marked with `!!`, or without any
-    mark its first lines, at most ALWAYS_MAX bytes either way, then one line naming
-    where the rest is."""
-    lines = text.splitlines()
-    end = next((i for i, line in enumerate(lines) if not line.strip()), len(lines))
-    marked = [line for line in lines[end:] if _MARKED.match(line)]
-    keep, used = [], 0
-    for line in lines[:end] + marked if marked else lines:
-        used += len(line.encode()) + 1
-        if used > ALWAYS_MAX:
-            break
-        keep.append(line)
-    return "\n".join(keep).rstrip() + f'\n\nrest via notebook__read(path="{rel}")'
-
-
-async def _notes(store, cfg, conv, counter) -> list[dict]:
-    """The always notes of its notebook (Carried.notes), and the ones the user left out
-    here, so one can come back on."""
-    from ..skills import notebook_index
-    root = cfg.agent.notebook
-    folder, off = conv["notebook_folder"], set(json.loads(conv["notes_off"] or "[]"))
-    user = (getattr(cfg, "user", "") or "").lower()
-    notes: list[dict] = []
-    for r in await notebook_index.list(store, folder):
-        rel = r["path"]
-        if not inside(rel, folder):
-            continue
-        head = note_head(root, rel)
-        if head is None or load_of(rel, head, user) != "always":
-            continue
-        text = cfg.substitute(carried_text(read_note(root, rel) or ""))   # a seeded note says {{username}}
-        if rel != SAMPLES and len(text.encode()) > ALWAYS_MAX:
-            text = head_of(text, rel)
-        notes.append({"path": rel, "text": text, "tokens": counter.estimate(text),
-                      "state": "off" if rel in off else "included",
-                      "why": OFF_HERE if rel in off else ""})
-    seen = {n["path"] for n in notes}
-    for rel in sorted(off - seen):       # the user's switches, so one can come back on
-        if inside(rel, folder) and (text := read_note(root, rel)) is not None:
-            notes.append({"path": rel, "text": text, "tokens": counter.estimate(text),
-                          "state": "off", "why": OFF_HERE})
-    return notes
 
 
 # ---- skills --------------------------------------------------------------------------
@@ -234,12 +136,9 @@ async def _skills(store, cfg, registry, cid: str) -> tuple[list[str], dict[str, 
 
 async def select(store, cfg, registry, cid: str, backend) -> Carried:
     """What it carries now."""
-    from . import tokens
-    conv = await store.read(lambda c: c.execute(
-        "SELECT notebook_folder, notes_off FROM conversations WHERE id=?",
-        (cid,)).fetchone())
-    if conv is None:
+    exists = await store.read(lambda c: c.execute(
+        "SELECT 1 FROM conversations WHERE id=?", (cid,)).fetchone())
+    if exists is None:
         return Carried()
     skills, others = await _skills(store, cfg, registry, cid)
-    return Carried(await _notes(store, cfg, dict(conv), tokens.counter(backend)),
-                   skills, others)
+    return Carried(skills, others)
