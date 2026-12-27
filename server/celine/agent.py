@@ -294,6 +294,7 @@ async def set_portrait(store, cfg, data: bytes | None) -> None:
         sha = _blob(cfg, c, data) if data is not None else None
         c.execute("UPDATE agent SET portrait=?, updated_at=? WHERE id = 1", (sha, now()))
     await store.write(fn)
+    await refresh(store, cfg)
 
 
 def portrait_file(cfg) -> tuple[Path, str] | None:

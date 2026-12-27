@@ -9,9 +9,11 @@ the app. {{username}} can set it in Settings; you set it with
 
 `image` is one of:
 
-- an image's short id, like `f5ef648c`: one you made (image_generator, in any
-  conversation) or one {{username}} attached to this conversation. The image results
-  and `image_generator__list_images` show the short ids.
+- an image's short id, like `f5ef648c`: one you sent with `shell__send`, one you made
+  (`image_generator`, in any conversation), or one {{username}} attached to this
+  conversation. Tool results and `image_generator__list_images` show the short ids.
+- a file in your shellbox (for example, downloaded or cropped in `~/Downloads`): attach
+  it with `shell__send(path)` first, then pass the short id it returns.
 - an image in Documents: its id, path or title, as `user_documents__read` takes it.
 
 A PNG, JPEG or WebP image works. To make a new portrait, generate the image first, then

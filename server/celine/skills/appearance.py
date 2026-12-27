@@ -28,8 +28,8 @@ class Appearance:
     async def set_portrait(
         self,
         ctx: ToolContext,
-        image: Annotated[str, "The image: its short id, like f5ef648c, from an image "
-                              "result or image_generator__list_images, or a document's "
+        image: Annotated[str, "The image: its short id, like f5ef648c (from shell__send, "
+                              "image_generator, or an attachment here), or a document's "
                               "id, path or title."],
     ) -> ToolResult:
         """Make an image your portrait: the face {{username}} sees beside your messages
@@ -63,6 +63,9 @@ class Appearance:
         if it is None:
             if re.fullmatch(r"[0-9a-fA-F]{4,32}", ref):
                 return row      # a short id, but not of an image it may use
+            if "/" in ref or ref.startswith("~"):
+                return (f"There is no document called {ref}. If it is a file in your "
+                        f"shellbox, send it with shell__send first and pass its short id.")
             return f"There is no document called {ref}. user_documents__list shows them."
         if it["kind"] != "image":
             return f"The document {it['path']} is not an image."
