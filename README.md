@@ -93,9 +93,11 @@ OpenAI-compatible server, and with OpenRouter or Anthropic if you have a key.
 
 Needs Docker Engine 26 or newer (or Docker Desktop on Windows/Mac).
 
-**Guided setup (easiest):**
+**Guided setup, updater & launcher (easiest):**
 - Windows: double-click `setup.bat` (or run `.\setup.bat` in PowerShell)
 - Linux / macOS: run `./setup.sh`
+
+Re-running `setup.bat` or `./setup.sh` later opens a menu to update both the git repository and Docker images (`[1]`), change enabled features or port (`[2]`), stop containers (`[3]`), view logs and the setup code (`[4]`), or factory-reset and start fresh (`[5]`). CLI shortcuts (`update`, `start`, `stop`, `logs`, `reconfigure`, `reset`) also work.
 
 Or manually:
 
