@@ -526,4 +526,29 @@ func TestClientOutdatedRefreshesVersionAndRestarts(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("ClientOutdated did not refresh and restart")
 	}
+	if jr.Get(waVersionKV, "") != bump.String() {
+		t.Fatalf("persisted version %q, want %q", jr.Get(waVersionKV, ""), bump.String())
+	}
+	store.SetWAVersion(oldVer)
+	loadPersistedWAVersion()
+	if store.GetWAVersion() != bump {
+		t.Fatalf("loadPersistedWAVersion did not restore %v: %v", bump, store.GetWAVersion())
+	}
+}
+
+func TestMediaDownloadRejectsNegativeLengthAndBadFileHash(t *testing.T) {
+	setup(t)
+	s := server(t)
+	if r := req(t, s, "POST", "/admin/media/download", readerKey,
+		`{"direct_path":"/v/x","media_key":"a2V5","file_length":-5}`); r.StatusCode != 400 {
+		t.Fatalf("negative file_length: %d", r.StatusCode)
+	}
+	if r := req(t, s, "POST", "/admin/media/download", readerKey,
+		`{"direct_path":"/v/x","media_key":"a2V5","file_hash":"not-hex"}`); r.StatusCode != 400 {
+		t.Fatalf("bad file_hash: %d", r.StatusCode)
+	}
+	if r := req(t, s, "POST", "/admin/media/download", readerKey,
+		`{"direct_path":"/v/x","media_key":"a2V5","file_hash":"abcd"}`); r.StatusCode != 400 {
+		t.Fatalf("short file_hash: %d", r.StatusCode)
+	}
 }

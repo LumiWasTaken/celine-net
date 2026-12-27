@@ -476,3 +476,37 @@ def test_the_last_shot_is_taken_again_after_the_outline(box, monkeypatch):
         browserd.run_steps(box.tab, [{"do": "scroll", "text": "down"},
                                      {"do": "click", "target": "e1"}])
     assert shots == [None] and e.value.facts["done"] == 1
+
+
+def test_upload_is_confined_to_downloads_and_uploads(box, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    dl = home / "Downloads"
+    up = home / "uploads"
+    prof = home / ".browser" / "Default"
+    for d in (dl, up, prof):
+        d.mkdir(parents=True)
+    ok_dl = dl / "report.pdf"
+    ok_dl.write_text("pdf")
+    ok_space = up / "my photo.png"
+    ok_space.write_text("png")
+    secret = prof / "Cookies"
+    secret.write_text("secret")
+    escape = dl / "link"
+    escape.symlink_to(secret)
+
+    monkeypatch.setattr(browserd, "HOME", home)
+    monkeypatch.setattr(browserd, "DOWNLOADS", dl)
+    frame = SimpleNamespace(owner=None)
+    box.tab.nodes = {5: browserd.Node(5, "s1", 50, "button", (0, 0, 100, 40), frame)}
+
+    browserd.act(box.tab, {"do": "upload", "target": "e5", "text": "Downloads/report.pdf"}, {})
+    assert box.sent[-1] == ("DOM.setFileInputFiles",
+                            {"files": [str(ok_dl.resolve())], "backendNodeId": 50})
+    browserd.act(box.tab, {"do": "upload", "target": "e5", "files": ["uploads/my photo.png"]}, {})
+    assert box.sent[-1] == ("DOM.setFileInputFiles",
+                            {"files": [str(ok_space.resolve())], "backendNodeId": 50})
+
+    for bad in (str(secret), ".browser/Default/Cookies", "Downloads/link", "/proc/self/environ"):
+        with pytest.raises(browserd.Problem) as e:
+            browserd.act(box.tab, {"do": "upload", "target": "e5", "text": bad}, {})
+        assert e.value.code == "bad_path", bad

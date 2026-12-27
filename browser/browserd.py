@@ -725,7 +725,13 @@ def run_step(tab: Tab, step: dict) -> tuple[dict, tuple | None]:
     to_front(tab)
     if tab.dialog and do not in ("accept", "dismiss"):
         raise Problem(409, "dialog", dialog=tab.dialog)
-    if do in ("type", "press", "find", "wait", "select", "upload") and (not isinstance(text, str) or not text):
+    if do == "upload":
+        files_arg = step.get("files")
+        has_files = isinstance(files_arg, list) and bool(files_arg) and all(
+            isinstance(x, str) and x for x in files_arg)
+        if not has_files and (not isinstance(text, str) or not text):
+            raise Problem(400, "bad", what="text")
+    elif do in ("type", "press", "find", "wait", "select") and (not isinstance(text, str) or not text):
         raise Problem(400, "bad", what="text")
     aimed = None
     if do == "open":
@@ -883,10 +889,8 @@ def act(tab: Tab, step: dict, parents: dict, focus: str | None = None) -> tuple 
         cdp("Page.reload", session=s)
     elif do == "upload":
         node = node_of(tab, target)
-        files = [str(HOME / f) if not f.startswith("/") else f for f in text.split()]
-        for f in files:
-            if not Path(f).is_file():
-                raise Problem(400, "no_file", file=f)
+        raw_files = step.get("files") if isinstance(step.get("files"), list) else text.split()
+        files = [_upload_path(f) for f in raw_files]
         try:
             cdp("DOM.setFileInputFiles", {"files": files, "backendNodeId": node.backend},
                 node.session)
@@ -899,6 +903,20 @@ def act(tab: Tab, step: dict, parents: dict, focus: str | None = None) -> tuple 
                                             "promptText": text or ""}, s)
         tab.dialog = None
     return aimed
+
+
+def _upload_path(raw: str) -> str:
+    """Resolve an upload path and confine it to ~/Downloads or ~/uploads."""
+    p = Path(raw)
+    if not p.is_absolute():
+        p = HOME / p
+    resolved = p.resolve()
+    roots = (DOWNLOADS.resolve(), (HOME / "uploads").resolve())
+    if not any(resolved.is_relative_to(r) for r in roots):
+        raise Problem(400, "bad_path", file=raw)
+    if not resolved.is_file():
+        raise Problem(400, "no_file", file=raw)
+    return str(resolved)
 
 
 def unload(tab: Tab) -> None:

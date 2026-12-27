@@ -40,6 +40,7 @@ import posixpath
 import secrets
 import socket
 import sqlite3
+import ssl
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
@@ -178,12 +179,18 @@ def down_words(port: int, device: str | None = None, cfg=None) -> str:
 
 # ---- rows ------------------------------------------------------------------------------
 
+def _valid_port(port: object) -> bool:
+    return isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535
+
+
 async def create(cfg, store, title: str, *, port: int | None = None, path: str | None = None,
                  conversation_id: str | None = None, public: bool = False,
                  hours: float | None = None, device: str | None = None) -> dict:
     """A new share of a port or a path in its box or on `device`, for `hours` (its kind's
     default when None). RuntimeError with its sentence when the box or the device says no
     or the path is not there; httpx.HTTPError when it does not answer."""
+    if port is not None and not _valid_port(port):
+        raise ValueError("Port must be a number between 1 and 65535.")
     status = (await shellbox.call(cfg, "GET", "/status"))[1] if device is None else {}
     folder = False
     if path is not None:
@@ -343,18 +350,25 @@ async def tunnel(cfg, port: int, device: str | None = None
     """A raw connection to localhost:<port> in its box or on `device` (GET /forward), and
     the box's last reset ("" on a device); None when nothing listens there or it does not
     answer."""
-    # note: plain http only; a box or a device behind TLS needs a TLS socket here
+    if not _valid_port(port):
+        return None
     where, key = _where(cfg, device)
     base = urlsplit(where)
     if not base.hostname:
         return None
+    tls = base.scheme == "https"
     hello = (f"GET /forward?port={port} HTTP/1.1\r\nHost: {base.netloc}\r\n"
              f"Authorization: Bearer {key}\r\n"
              "Connection: Upgrade\r\nUpgrade: tcp\r\n\r\n").encode()
 
     def dial() -> tuple[socket.socket, str] | None:
-        sock = socket.create_connection((base.hostname, base.port or 80), timeout=CONNECT)
+        raw = socket.create_connection(
+            (base.hostname, base.port or (443 if tls else 80)), timeout=CONNECT)
+        sock: socket.socket = raw
         try:
+            if tls:
+                sock = ssl.create_default_context().wrap_socket(
+                    raw, server_hostname=base.hostname)
             sock.sendall(hello)
             got = b""
             while b"\r\n\r\n" not in got:
@@ -369,7 +383,8 @@ async def tunnel(cfg, port: int, device: str | None = None
             heads = {k.strip().lower(): v.strip() for k, _, v in
                      (line.partition(":") for line in lines)}
             sock.settimeout(None)
-            sock.setblocking(False)
+            if not tls:
+                sock.setblocking(False)
             return sock, heads.get("x-shellbox-reset", "")
         except BaseException:
             sock.close()
@@ -386,11 +401,17 @@ class _Stream(httpcore.AsyncNetworkStream):
 
     def __init__(self, sock: socket.socket):
         self.sock = sock
+        self._tls = isinstance(sock, ssl.SSLSocket)
 
     async def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        if self._tls:
+            return await anyio.to_thread.run_sync(self.sock.recv, max_bytes)
         return await asyncio.get_running_loop().sock_recv(self.sock, max_bytes)
 
     async def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        if self._tls:
+            await anyio.to_thread.run_sync(self.sock.sendall, buffer)
+            return
         await asyncio.get_running_loop().sock_sendall(self.sock, buffer)
 
     async def aclose(self) -> None:

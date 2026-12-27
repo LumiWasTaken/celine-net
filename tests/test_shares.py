@@ -505,3 +505,11 @@ def test_a_share_on_its_mac_goes_through_its_share_server(app, mac, web, clock):
     assert out.is_error and out.content == "pc is not one of your devices that is on. Yours: mac."
     mac.devices.clear()
     assert c.get(f"/share/{t}/").status_code == 404, "the device is off"
+
+
+def test_invalid_ports_are_rejected(app):
+    s = app.state.services
+    for bad in (0, -1, 65536, True, "80"):
+        with pytest.raises(ValueError, match="Port"):
+            make(app, port=bad)  # type: ignore[arg-type]
+        assert anyio.run(lambda b=bad: shares.tunnel(s.cfg, b)) is None  # type: ignore[arg-type]

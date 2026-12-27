@@ -26,6 +26,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -172,6 +173,9 @@ func handler(evt interface{}) {
 	case *events.MediaRetry:
 		onMediaRetry(v) // media.go: the phone answered one of our media retry requests
 	case *events.Connected:
+		outdatedMu.Lock()
+		outdatedAttempts = 0
+		outdatedMu.Unlock()
 		update(func(s *Status) { s.State = "connected"; s.QR = ""; s.Error = "" })
 		ownPerson()
 	case *events.Disconnected:
@@ -187,10 +191,7 @@ func handler(evt interface{}) {
 			s.State = "disconnected"
 			s.Error = "WhatsApp client version is outdated (405). Refreshing version and restarting."
 		})
-		go func() {
-			refreshWAVersion(context.Background())
-			restartSoon()
-		}()
+		go handleClientOutdated()
 	case *events.LoggedOut:
 		// the phone unlinked this device; whatsmeow deletes the session. Exit, so the
 		// app starts a fresh wa-link that shows a new QR code.
@@ -199,13 +200,74 @@ func handler(evt interface{}) {
 	}
 }
 
+const waVersionKV = "wa_version"
+
 var (
 	restartDelay         = 2 * time.Second
 	versionCheckInterval = 12 * time.Hour
+	reconnectMu          sync.Mutex
+	outdatedMu           sync.Mutex
+	outdatedAttempts     int
+	outdatedBaseDelay    = 10 * time.Second
+	outdatedMaxDelay     = 5 * time.Minute
 	getLatestWAVersion   = func(ctx context.Context) (*store.WAVersionContainer, error) {
 		return whatsmeow.GetLatestVersion(ctx, nil)
 	}
 )
+
+func parseWAVersion(s string) (store.WAVersionContainer, bool) {
+	parts := strings.Split(strings.TrimSpace(s), ".")
+	if len(parts) != 3 {
+		return store.WAVersionContainer{}, false
+	}
+	var out store.WAVersionContainer
+	for i, p := range parts {
+		n, err := strconv.ParseUint(p, 10, 32)
+		if err != nil {
+			return store.WAVersionContainer{}, false
+		}
+		out[i] = uint32(n)
+	}
+	return out, true
+}
+
+func loadPersistedWAVersion() {
+	if jr == nil {
+		return
+	}
+	if ver, ok := parseWAVersion(jr.Get(waVersionKV, "")); ok {
+		if store.GetWAVersion().LessThan(ver) {
+			store.SetWAVersion(ver)
+		}
+	}
+}
+
+func handleClientOutdated() {
+	if refreshWAVersion(context.Background()) {
+		restartSoon()
+		return
+	}
+	outdatedMu.Lock()
+	outdatedAttempts++
+	attempt := outdatedAttempts
+	outdatedMu.Unlock()
+	shift := attempt - 1
+	if shift > 8 {
+		shift = 8
+	}
+	delay := outdatedBaseDelay << shift
+	if delay > outdatedMaxDelay {
+		delay = outdatedMaxDelay
+	}
+	update(func(s *Status) {
+		s.State = "disconnected"
+		s.Error = fmt.Sprintf("WhatsApp client version is outdated (405). Waiting %s before retrying.", delay)
+	})
+	time.Sleep(delay)
+	if refreshWAVersion(context.Background()) {
+		restartSoon()
+	}
+}
 
 // refreshWAVersion: fetch the latest WhatsApp Web version and update store when newer.
 func refreshWAVersion(ctx context.Context) bool {
@@ -222,6 +284,9 @@ func refreshWAVersion(ctx context.Context) bool {
 	cur := store.GetWAVersion()
 	if cur.LessThan(*ver) {
 		store.SetWAVersion(*ver)
+		if jr != nil {
+			_ = jr.Set(waVersionKV, ver.String())
+		}
 		fmt.Fprintln(os.Stderr, "wa-link: updated WhatsApp Web version:", cur.String(), "->", ver.String())
 		return true
 	}
@@ -238,12 +303,13 @@ func versionLoop(ctx context.Context, client *whatsmeow.Client) {
 			return
 		case <-ticker.C:
 			if refreshWAVersion(ctx) && client != nil && client.IsConnected() {
+				reconnectMu.Lock()
 				fmt.Fprintln(os.Stderr, "wa-link: reconnecting with updated WhatsApp Web version")
 				client.Disconnect()
 				if err := client.Connect(); err != nil {
 					fmt.Fprintln(os.Stderr, "wa-link: reconnect after version update failed:", err)
-					restartSoon()
 				}
+				reconnectMu.Unlock()
 			}
 		}
 	}
@@ -407,7 +473,12 @@ func main() {
 	go aboutLoop(ctx)
 	go versionLoop(ctx, client)
 
-	srv := &http.Server{Addr: *listen, Handler: routes(clients)}
+	srv := &http.Server{
+		Addr:              *listen,
+		Handler:           routes(clients),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			fmt.Fprintln(os.Stderr, "wa-link: listen:", err)
@@ -415,6 +486,7 @@ func main() {
 		}
 	}()
 
+	loadPersistedWAVersion()
 	refreshWAVersion(ctx)
 
 	if client.Store.ID == nil {

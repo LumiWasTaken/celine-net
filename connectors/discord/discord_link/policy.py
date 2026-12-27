@@ -15,7 +15,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import httpx
 
@@ -30,6 +33,9 @@ DEFAULTS: dict[str, Any] = {
 }
 BACKFILL = ("none", "30d", "all")
 ATTACHMENT_MAX_MB = 25            # Discord's upload limit without Nitro
+ATTACHMENT_CAP_MB = 100           # hard server-side upper cap for /admin/media/refresh
+ATTACHMENT_HOSTS = frozenset({"cdn.discordapp.com", "media.discordapp.net"})
+_MAX_REDIRECTS = 5
 
 
 class SettingsError(ValueError):
@@ -209,40 +215,89 @@ def synced_channel(state: State, subs: dict[str, dict], key: str) -> dict[str, A
 
 # ---- attachments ------------------------------------------------------------------------------
 
+def _allowed_cdn_url(url: str) -> bool:
+    u = urlsplit(url)
+    return u.scheme == "https" and "@" not in u.netloc and (u.hostname or "").lower() in ATTACHMENT_HOSTS
+
+
 def download_attachments(state: State, atts: list[dict[str, Any]],
                          max_mb: float = ATTACHMENT_MAX_MB,
                          client: httpx.Client | None = None) -> list[dict[str, Any]]:
     """Fetch each attachment once into <state>/media/<sha256> (Discord's CDN links
     expire, so this happens when the message is seen). Returns the file records."""
     out: list[dict[str, Any]] = []
-    limit = int(max_mb * 1024 * 1024)
+    capped_mb = min(float(max_mb), float(ATTACHMENT_CAP_MB))
+    limit = int(capped_mb * 1024 * 1024)
     own = client is None
-    client = client or httpx.Client(timeout=httpx.Timeout(60.0), follow_redirects=True)
+    client = client or httpx.Client(timeout=httpx.Timeout(60.0), follow_redirects=False)
     try:
         for a in atts:
             rec = {"name": a.get("filename"), "size": a.get("size"),
                    "content_type": a.get("content_type")}
             if (a.get("size") or 0) > limit:
-                rec["skipped"] = f"larger than {max_mb:g} MB"
+                rec["skipped"] = f"larger than {capped_mb:g} MB"
                 out.append(rec)
                 continue
             url = a.get("url") or a.get("proxy_url")
             if not url:
                 continue
+            if not _allowed_cdn_url(url):
+                rec["skipped"] = "disallowed attachment host"
+                out.append(rec)
+                continue
+            tmp_path: str | None = None
             try:
-                r = client.get(url)
-                if r.status_code != 200 or len(r.content) > limit:
-                    rec["skipped"] = f"download failed ({r.status_code})"
-                else:
-                    sha = hashlib.sha256(r.content).hexdigest()
-                    p = state.media / sha
-                    if not p.exists():
-                        tmp = p.with_suffix(".tmp")
-                        tmp.write_bytes(r.content)
-                        tmp.replace(p)
-                    rec["sha256"] = sha
+                current = url
+                for hop in range(_MAX_REDIRECTS + 1):
+                    with client.stream("GET", current, follow_redirects=False) as r:
+                        if r.status_code in (301, 302, 303, 307, 308):
+                            loc = r.headers.get("location")
+                            if not loc or hop == _MAX_REDIRECTS:
+                                rec["skipped"] = f"download failed ({r.status_code})"
+                                break
+                            nxt = urljoin(current, loc)
+                            if not _allowed_cdn_url(nxt):
+                                rec["skipped"] = "disallowed attachment redirect"
+                                break
+                            current = nxt
+                            continue
+                        if r.status_code != 200:
+                            rec["skipped"] = f"download failed ({r.status_code})"
+                            break
+                        h = hashlib.sha256()
+                        total = 0
+                        too_big = False
+                        fd, tmp_path = tempfile.mkstemp(dir=state.media, prefix=".dl-")
+                        with os.fdopen(fd, "wb") as f:
+                            for chunk in r.iter_bytes():
+                                total += len(chunk)
+                                if total > limit:
+                                    too_big = True
+                                    break
+                                h.update(chunk)
+                                f.write(chunk)
+                        if too_big:
+                            os.unlink(tmp_path)
+                            tmp_path = None
+                            rec["skipped"] = f"larger than {capped_mb:g} MB"
+                            break
+                        sha = h.hexdigest()
+                        p = state.media / sha
+                        if not p.exists():
+                            os.replace(tmp_path, p)
+                        else:
+                            os.unlink(tmp_path)
+                        tmp_path = None
+                        rec["sha256"] = sha
+                        break
             except httpx.HTTPError as e:
                 rec["skipped"] = f"download failed ({type(e).__name__})"
+            finally:
+                if tmp_path is not None:
+                    try:
+                        os.unlink(tmp_path)
+                    except OSError:
+                        pass
             out.append(rec)
     finally:
         if own:

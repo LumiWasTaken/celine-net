@@ -246,6 +246,8 @@ def build(link: Link):
         max_mb = b.get("max_mb", policy.ATTACHMENT_MAX_MB)
         if isinstance(max_mb, bool) or not isinstance(max_mb, (int, float)) or max_mb <= 0:
             return _err(400, "max_mb is a number of megabytes.")
+        if max_mb > policy.ATTACHMENT_CAP_MB:
+            return _err(400, f"max_mb must be at most {policy.ATTACHMENT_CAP_MB}.")
         try:
             out = await asyncio.to_thread(sync.refresh_files, link.rest, chat, mid,
                                           float(max_mb))

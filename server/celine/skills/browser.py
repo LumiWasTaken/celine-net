@@ -1109,6 +1109,9 @@ class Browser:
             return self._error(where + f"No such option. The options: {opts or 'none'}.", tab)
         if code == "no_file":
             return self._error(where + f"There is no file {f.get('file')}.", tab)
+        if code == "bad_path":
+            return self._error(where + f"Cannot upload {f.get('file')}: only files in "
+                               f"~/Downloads or ~/uploads may be uploaded.", tab)
         if code == "wrong_site":
             return self._error(f"Nothing was typed {into(f.get('target'))}. That page is not "
                                f"one of the entry's own sites, so the vault does not type it "

@@ -52,7 +52,10 @@ var (
 
 // maxMediaBytes: the largest file /admin/media/download fetches (-max-media-mb,
 // WA_LINK_MAX_MEDIA_MB); the whole file is held in memory while it is decrypted.
-var maxMediaBytes int64 = 100 << 20
+var (
+	maxMediaBytes int64 = 100 << 20
+	downloadSem         = make(chan struct{}, 4)
+)
 
 // envMB: a size in MB from the environment, in bytes; def when unset or not a number.
 func envMB(name string, def int64) int64 {
@@ -114,11 +117,20 @@ func mediaTypeOf(t string) whatsmeow.MediaType {
 func keepFile(data []byte) string {
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
-	p := filepath.Join(stateDir, "media", sha)
+	dir := filepath.Join(stateDir, "media")
+	p := filepath.Join(dir, sha)
 	if _, err := os.Stat(p); err != nil {
-		tmp := p + ".tmp"
-		if os.WriteFile(tmp, data, 0o600) == nil {
-			_ = os.Rename(tmp, p)
+		if f, err := os.CreateTemp(dir, ".tmp-*"); err == nil {
+			tmp := f.Name()
+			_, werr := f.Write(data)
+			cerr := f.Close()
+			if werr == nil && cerr == nil && os.Chmod(tmp, 0o600) == nil {
+				if os.Rename(tmp, p) != nil {
+					_ = os.Remove(tmp)
+				}
+			} else {
+				_ = os.Remove(tmp)
+			}
 		}
 	}
 	return sha
@@ -129,22 +141,39 @@ func handleDownload(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "POST only"})
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var ref mediaRef
 	if err := json.NewDecoder(r.Body).Decode(&ref); err != nil || ref.DirectPath == "" {
 		writeJSON(w, 400, map[string]string{"error": "need direct_path, media_key, hashes"})
+		return
+	}
+	if ref.FileLength < 0 {
+		writeJSON(w, 400, map[string]string{"error": "file_length cannot be negative"})
 		return
 	}
 	if ref.FileLength > maxMediaBytes {
 		tooLarge(w) // before anything is downloaded or decrypted
 		return
 	}
+	var fileHash []byte
+	if ref.FileHash != "" {
+		h, err := hex.DecodeString(ref.FileHash)
+		if err != nil || len(h) != 32 {
+			writeJSON(w, 400, map[string]string{"error": "file_hash must be 64 hex characters"})
+			return
+		}
+		fileHash = h
+	}
 	if !isConnected() {
 		writeJSON(w, 503, map[string]string{"error": "WhatsApp is not reachable."})
 		return
 	}
-	var fileHash []byte
-	if ref.FileHash != "" {
-		fileHash, _ = hex.DecodeString(ref.FileHash)
+	select {
+	case downloadSem <- struct{}{}:
+		defer func() { <-downloadSem }()
+	case <-r.Context().Done():
+		writeJSON(w, 499, map[string]string{"error": "request canceled"})
+		return
 	}
 	data, err := download(r.Context(), ref, fileHash)
 	if err != nil {
@@ -175,6 +204,7 @@ func handleRetry(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 405, map[string]string{"error": "GET or POST only"})
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var q retryReq
 	if err := json.NewDecoder(r.Body).Decode(&q); err != nil || q.MessageID == "" || q.Chat == "" {
 		writeJSON(w, 400, map[string]string{"error": "need message_id, chat, media_key"})

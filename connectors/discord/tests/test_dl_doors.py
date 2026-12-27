@@ -245,4 +245,32 @@ async def test_ids_are_checked_before_anything_is_asked(link, discord):
             r = await h.post("/admin/media/refresh",
                              json={"chat": "1", "message": "2", "max_mb": "lots"})
             assert r.status_code == 403, "downloading files is the owner's"
+        async with s.http(OWNER) as h:
+            r = await h.post("/admin/media/refresh",
+                             json={"chat": "1", "message": "2", "max_mb": 9999})
+            assert r.status_code == 400 and "at most" in r.json()["error"]
     assert "Chrome/" in rest.UA and "celine-net" not in rest.UA
+
+
+async def test_attachment_downloads_restrict_hosts_redirects_and_stream_size(link):
+    from discord_link import policy
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/redir-bad":
+            return httpx.Response(302, headers={"location": "http://127.0.0.1:8766/secret"})
+        if request.url.path == "/big":
+            return httpx.Response(200, content=b"x" * 2048)
+        return httpx.Response(200, content=b"hello")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as c:
+        out = policy.download_attachments(link.state, [
+            {"filename": "bad.txt", "size": 5, "url": "https://evil.example/a"},
+            {"filename": "redir.txt", "size": 5, "url": "https://cdn.discordapp.com/redir-bad"},
+            {"filename": "big.bin", "size": 5, "url": "https://cdn.discordapp.com/big"},
+            {"filename": "ok.txt", "size": 5, "url": "https://cdn.discordapp.com/ok"},
+        ], max_mb=1 / 1024, client=c)
+    assert out[0]["skipped"] == "disallowed attachment host"
+    assert out[1]["skipped"] == "disallowed attachment redirect"
+    assert "larger than" in out[2]["skipped"]
+    assert "sha256" in out[3] and (link.state.media / out[3]["sha256"]).read_bytes() == b"hello"
+    assert [p.name for p in link.state.media.iterdir()] == [out[3]["sha256"]]
