@@ -91,7 +91,7 @@ export function useReveal(text: string, live: boolean): string {
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [behind, live, text])
+  }, [behind, live])
 
   const at = Math.floor(pace.current.shown)
   return text.slice(0, live && behind ? cutAt(text, at) : at)
@@ -103,12 +103,18 @@ export function useReveal(text: string, live: boolean): string {
     line (a list item going on) does not split */
 export function blocks(text: string): string[] {
   const lines = text.split('\n')
+  const nextNonBlank: (string | undefined)[] = new Array(lines.length)
+  let seen: string | undefined
+  for (let i = lines.length - 1; i >= 0; i--) {
+    nextNonBlank[i] = seen
+    if (lines[i]!.trim()) seen = lines[i]
+  }
   const out: string[] = []
   let cur: string[] = []
   let fence = false
   lines.forEach((line, i) => {
     if (/^\s*(```|~~~)/.test(line)) fence = !fence
-    const next = lines.slice(i + 1).find(l => l.trim())
+    const next = nextNonBlank[i]
     if (!fence && !line.trim() && cur.length && next !== undefined && !/^\s/.test(next)) {
       out.push(cur.join('\n'))
       cur = []

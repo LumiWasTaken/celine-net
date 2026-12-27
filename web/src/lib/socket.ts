@@ -164,10 +164,10 @@ export function snapshotAgain(cid: string) {
   if (followers.has(cid)) send({ type: 'subscribe', conversation: cid, after: 0 })
 }
 
-function followFeed(after: number | null) {
+function followFeed(after: number | null, notify = true) {
   feedAfter = after
   send(after === null ? { type: 'global' } : { type: 'global', after })
-  if (after === null) emit({ type: 'open' })
+  if (notify) emit({ type: 'open' })
 }
 
 /** the server ended this conversation's subscription: it is not asked for again */
@@ -186,13 +186,13 @@ async function catchUp(s: WebSocket, again: boolean) {
     return
   }
   if (sock !== s) return
-  followFeed(ch.resync || !again || feedAfter === null ? null : feedAfter)
-  if (again) {
-    const moved = new Set(ch.conversations.map(c => c.id))
-    for (const cid of ch.gone) gone(cid)
-    for (const [cid, set] of followers) {
-      send({ type: 'subscribe', conversation: cid, after: moved.has(cid) ? 0 : seqOf(set) })
-    }
+  const nextAfter = ch.resync || !again || feedAfter === null ? ch.global : feedAfter
+  followFeed(nextAfter, ch.resync || !again || feedAfter === null)
+  const moved = new Set(ch.conversations.map(c => c.id))
+  for (const cid of ch.gone) gone(cid)
+  for (const [cid, set] of followers) {
+    if (moved.has(cid)) send({ type: 'subscribe', conversation: cid, after: 0 })
+    else if (again) send({ type: 'subscribe', conversation: cid, after: seqOf(set) })
   }
   emit({ type: 'changes', ...ch })
 }
@@ -239,7 +239,7 @@ function useSocket(): Connection {
           void catchUp(s, true); return
         }
         opened = true
-        followFeed(null)
+        followFeed(null, false)
         for (const [cid, set] of followers) send({ type: 'subscribe', conversation: cid, after: seqOf(set) })
       }
       s.onmessage = e => {

@@ -406,11 +406,8 @@ function GuardForm({ value, onChange, saveRef, reprobe }: FormProps<Guard>) {
     roles.reload(); rules.reload()
     await reprobe()
   })
-  // Guard is on once a decision model exists: with none saved, the first chat model is picked and saved
+  // Guard is on once a decision model exists; require an explicit pick instead of auto-saving on mount
   const first = offers.data ? modelOptions(offers.data, 'chat', false).flatMap(o => ('options' in o ? o.options : [o]))[0]?.value : undefined
-  useEffect(() => {
-    if (roles.data && !decision && first && !pick.busy) void pick.run({ decision: first, chain: value?.chain ?? chain })
-  }, [roles.data, first]) // eslint-disable-line react-hooks/exhaustive-deps
   if (!roles.data || !offers.data || rules.data === undefined) {
     const err = roles.error ?? offers.error ?? rules.error
     return err ? <InlineError compact message={err} onRetry={() => { roles.reload(); offers.reload(); rules.reload() }} /> : <LoadingRow label="Loading" />

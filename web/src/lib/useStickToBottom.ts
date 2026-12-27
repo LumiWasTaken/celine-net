@@ -54,8 +54,11 @@ export function useStickToBottom(ref: RefObject<HTMLElement | null>, fresh: unkn
   const stop = () => { if (raf.current != null) { cancelAnimationFrame(raf.current); raf.current = null } }
 
   const set = (el: HTMLElement, top: number) => {
+    const max = Math.max(0, el.scrollHeight - el.clientHeight)
+    const next = Math.max(0, Math.min(top, max))
+    if (Math.abs(el.scrollTop - next) < 0.5) { lastTop.current = el.scrollTop; return }
     programmatic.current = true
-    el.scrollTop = top
+    el.scrollTop = next
     lastTop.current = el.scrollTop
   }
 

@@ -131,7 +131,7 @@ export function useConversation(conversationId: string | null) {
       // waiting, a subscription again (a reconnect) asks for the snapshot too
       seq: () => (stale ? 0 : seq.current),
       onFrame: ev => {
-        if (ev.type === 'resync') { held = []; seq.current = 0; snapshotAgain(cid); return }
+        if (ev.type === 'resync') { stale = 0; swap = false; held = []; seq.current = 0; snapshotAgain(cid); return }
         if (ev.type === 'snapshot') {
           // one asked for before the version moved: the one asked for after it follows
           if (stale && ev.seq < stale) return

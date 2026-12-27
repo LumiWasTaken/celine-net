@@ -40,6 +40,7 @@ export function useAutosave<V = unknown>(save: (changes: Record<string, V>) => P
     const sent = pending.current
     if (!Object.keys(sent).length) return
     busy.current = true
+    let failed = false
     try {
       await saveRef.current(sent)
       const left = { ...pending.current }
@@ -47,12 +48,18 @@ export function useAutosave<V = unknown>(save: (changes: Record<string, V>) => P
       pending.current = left
       if (alive.current) setError(null)
     } catch (e) {
+      failed = true
       if (alive.current) setError(errorText(e))
     } finally {
       busy.current = false
-      if (alive.current) render()
-      // left meanwhile: no answer reaches the page, so the next save carries this one too
-      else if (again.current) { again.current = false; pending.current = { ...sent, ...pending.current }; void flush() }
+      if (alive.current) {
+        if (failed) again.current = false
+        render()
+      } else if (again.current) {
+        again.current = false
+        if (failed) pending.current = { ...sent, ...pending.current }
+        if (Object.keys(pending.current).length) void flush()
+      }
     }
   }, [])
 

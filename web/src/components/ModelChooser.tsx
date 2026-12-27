@@ -109,6 +109,7 @@ export function ModelChooser({ title, providers, needs, current, skip, onPick, o
                          const swap = r.type === 'model' ? loadWord(r.m.ref, loaded) : null
                          return (
                            <ListRow selected={i === active} title={r.type === 'extra' ? extra!.label : modelName(r.m)}
+                                    tooltip={r.type === 'extra' ? extra!.label : r.m.name}
                                     subtitle={r.type === 'model' ? modelDetail(r.m) || undefined : undefined}
                                     detail={r.type === 'model' && r.m.problem ? <StateWord tone="warn">{r.m.problem}</StateWord> : undefined}
                                     meta={<>{swap}{on && <Check size={ICON.sm} aria-label="Current" />}</>}

@@ -472,9 +472,16 @@ function ProviderDialog({ p, kinds, cloudHelp, onClose, onChanged }: {
   const said = d.url.trim() === p.provider.base_url && p.provider.cloud == null ? p.cloud : 'mixed'
   const ok = !!d.url.trim()
   const save = useAction(async () => {
-    const r = await settingsApi.testNew({ kind: d.kind || undefined, base_url: d.url.trim() })
-    if (!r.kind) throw new Error(r.sentence)
-    await settingsApi.putProvider(p.id, { ...p.provider, kind: r.kind, label: d.label.trim() || p.provider.label, base_url: r.base_url, cloud: cloud ?? null })
+    const trimmed = d.url.trim()
+    let kind = d.kind || p.provider.kind
+    let base_url = trimmed
+    if (trimmed !== p.provider.base_url || d.kind !== p.provider.kind) {
+      const r = await settingsApi.testNew({ kind: d.kind || undefined, base_url: trimmed })
+      if (!r.kind) throw new Error(r.sentence)
+      kind = r.kind
+      base_url = r.base_url
+    }
+    await settingsApi.putProvider(p.id, { ...p.provider, kind, label: d.label.trim() || p.provider.label, base_url, cloud: cloud ?? null })
     await settingsApi.test(p.id)
     onChanged(); onClose()
   })

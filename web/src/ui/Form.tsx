@@ -258,7 +258,7 @@ export function Choice<V extends string = string>({
   }
   const item = (o: ChoiceOption<V>) => (
     <button key={o.value} type="button" role="radio" aria-checked={o.value === value} className="choice-list__item"
-            tabIndex={o.value === value ? 0 : -1} disabled={disabled || o.disabled} onClick={() => onChange(o.value)}>
+            tabIndex={o.value === value ? 0 : -1} disabled={disabled || o.disabled} title={o.label} onClick={() => onChange(o.value)}>
       <span>{o.label}</span>
       {o.meta && <span className="choice-list__meta">{o.meta}</span>}
       {o.value === value && <Check size={ICON.sm} aria-hidden />}
