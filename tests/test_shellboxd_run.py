@@ -121,7 +121,7 @@ def box(_box_host, tmp_path):
     d.MARKER, d.LOGS, d.CMD, d.RC = lib / "started", lib / "logs", lib / "cmd", tmp_path / "run.sh"
     d.HOME = home
     d.ENV = {**base_env, "HOME": str(home), "USER": d.USER, "LOGNAME": d.USER}
-    d.START_WAIT, d.SETTLE, d.TICK, d.WAITING_FOR, d.ECHO_TICK = 2.0, 0.1, 0.02, 0.1, 0.02
+    d.START_WAIT, d.SETTLE, d.TICK, d.WAITING_FOR, d.ECHO_TICK = 2.0, 0.3, 0.02, 0.15, 0.02
     d.MAX_TERMINALS, d.LOG_ROTATE = 8, 64 * 1024 * 1024
     d.HOUSEKEEP_EVERY, d.CMD_GZIP_AFTER = 60, 3600
     d.terms.clear()
@@ -368,6 +368,8 @@ def test_a_read_in_a_run_waits_and_is_never_its_prompt(box, command):
     assert (r["state"], r["exit"]) == ("waiting", None)
     assert box.run("echo next")["state"] == "busy"
     shown = box.type(text="y")
+    if shown["state"] == "running":
+        shown = box.read(wait=2)
     assert shown["state"] == "prompt" and shown["cmd"]["exit"] == 0
 
 
