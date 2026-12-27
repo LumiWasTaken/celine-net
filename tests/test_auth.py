@@ -804,3 +804,33 @@ def test_the_address_changes_in_settings(app):
                                               "secret": PASSWORD}).status_code == 200
     assert client(app, base=LAN).post("/api/auth/login", json={
         "method": "password", "secret": PASSWORD}).status_code == 403
+
+
+def test_setup_code_stays_across_restarts_and_reset_auth_keeps_credentials(
+        app, monkeypatch, capsys):
+    from celine.__main__ import main
+    auth = app.state.auth
+    auth.announce_setup_code()
+    first = auth.setup_code_file.read_text().strip()
+    auth.announce_setup_code()
+    assert auth.setup_code_file.read_text().strip() == first
+    page = client(app).get("/").text
+    assert "docker compose exec -u celine celine cat /data/app/setup-code.txt" in page
+    assert "canPasskey" in page
+
+    c = client(app)
+    assert setup_password(app, c).status_code == 200
+    for _ in range(store_mod.FREE_TRIES):
+        c.post("/api/auth/register/start", json={"code": credentials.new_code()})
+    assert c.post("/api/auth/register/start", json={"code": credentials.new_code()}).status_code == 429
+
+    monkeypatch.setattr(sys, "argv", ["celine", "reset-auth"])
+    with pytest.raises(SystemExit) as e:
+        main()
+    assert e.value.code == 0
+    out = capsys.readouterr().out
+    code = re.search(r"(?:[A-Z2-7]{4} ){6}[A-Z2-7]{4}", out).group(0)
+    assert client(app).post("/api/auth/login",
+                            json={"method": "password", "secret": PASSWORD}).status_code == 200
+    assert client(app).post("/api/auth/register/credential",
+                            json={"code": code, "kind": "pin", "secret": "87654321"}).status_code == 200

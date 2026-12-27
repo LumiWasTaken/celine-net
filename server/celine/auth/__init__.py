@@ -193,26 +193,40 @@ class Auth:
         return self.store.path.with_name("setup-code.txt")
 
     def announce_setup_code(self) -> None:
-        """No way to log in yet: a fresh one-time code goes to
-        setup-code.txt in the data dir (mode 600). Each start makes a new one; the one
-        before stops working. With a passkey, password or PIN the file goes."""
+        """No way to log in yet: a one-time code goes to setup-code.txt in the data dir
+        (mode 600). An unconsumed file that matches the stored hash stays across restarts;
+        with a passkey, password or PIN the file goes."""
+        from . import credentials as cred
         if self.store.has_credentials():
             self.forget_setup_code()
             return
-        code = self.store.new_setup_code()
-        try:
-            fd = os.open(self.setup_code_file, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        stored = self.store.setup_code()
+        kept = False
+        if stored is not None and self.setup_code_file.is_file():
             try:
-                os.fchmod(fd, 0o600)            # a file from before keeps its mode
-                os.write(fd, (code + "\n").encode())
-            finally:
-                os.close(fd)
-        except OSError as e:
-            log.warning("setup code not written to %s: %s", self.setup_code_file, e.strerror,
-                        extra={"event": "auth.setup_code_file_failed"})
+                existing = self.setup_code_file.read_text().strip()
+                if existing and cred.first_match(cred.normalize(existing), [(True, stored)]):
+                    self.setup_code_file.chmod(0o600)
+                    self.store.clear_locks()
+                    kept = True
+            except OSError:
+                pass
+        if not kept:
+            code = self.store.new_setup_code()
+            try:
+                fd = os.open(self.setup_code_file, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+                try:
+                    os.fchmod(fd, 0o600)            # a file from before keeps its mode
+                    os.write(fd, (code + "\n").encode())
+                finally:
+                    os.close(fd)
+            except OSError as e:
+                log.warning("setup code not written to %s: %s", self.setup_code_file, e.strerror,
+                            extra={"event": "auth.setup_code_file_failed"})
         log.warning(f"No login is set up yet. The setup code for the first passkey, "
-                    f"password or PIN is in {self.setup_code_file}; open "
-                    f"{self.stored() or 'the app'} and enter it.",
+                    f"password or PIN is in {self.setup_code_file} "
+                    f"(Docker: docker compose exec -u celine celine cat {self.setup_code_file}); "
+                    f"open {self.stored() or 'the app'} and enter it.",
                     extra={"event": "auth.setup_code"})
 
     def forget_setup_code(self) -> None:

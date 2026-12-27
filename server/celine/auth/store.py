@@ -82,7 +82,8 @@ class AuthStore:
         self._pin_fails: list[int] = []
         self._pin_until = 0
         migrate(path, MIGRATIONS)
-        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db = sqlite3.connect(path, timeout=5.0, check_same_thread=False,
+                                   isolation_level=None)
         self._db.execute("PRAGMA foreign_keys = ON")
 
     def close(self) -> None:
@@ -220,10 +221,13 @@ class AuthStore:
 
     # ---- the setup code ---------------------------------------------------------------
     def new_setup_code(self) -> str:
-        """A fresh one-time code; the one before stops working."""
+        """A fresh one-time code; the one before stops working and any code lock clears."""
         code = cred.new_code()
-        self._x("INSERT OR REPLACE INTO setup_code (id, hash, created_at) VALUES (1, ?, ?)",
+        with self._lock:
+            self._db.execute(
+                "INSERT OR REPLACE INTO setup_code (id, hash, created_at) VALUES (1, ?, ?)",
                 (cred.hash(cred.normalize(code)), self.clock()))
+            self._db.execute("DELETE FROM locks WHERE kind = 'code'")
         return code
 
     def claim_setup_code(self, stored: bytes) -> bool:
@@ -247,6 +251,23 @@ class AuthStore:
 
     def unused_recovery_codes(self) -> list[tuple[int, bytes]]:
         return self._q("SELECT id, hash FROM recovery_codes WHERE used_at IS NULL")
+
+    def issue_recovery_code(self) -> str:
+        """One fresh recovery code added alongside any existing ones, clearing locks."""
+        code = cred.new_code()
+        with self._lock:
+            self._db.execute("INSERT INTO recovery_codes (hash) VALUES (?)",
+                             (cred.hash(cred.normalize(code)),))
+            self._db.execute("DELETE FROM locks")
+            self._pin_fails.clear()
+            self._pin_until = 0
+        return code
+
+    def clear_locks(self) -> None:
+        with self._lock:
+            self._db.execute("DELETE FROM locks")
+            self._pin_fails.clear()
+            self._pin_until = 0
 
     def use_recovery_code(self, rid: int) -> bool:
         return self._x("UPDATE recovery_codes SET used_at = ? WHERE id = ? AND used_at IS NULL",

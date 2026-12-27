@@ -593,11 +593,18 @@ def main() -> None:
     kys = sub.add_parser("keys", help="make the stack's keys under <dir>/keys when missing "
                                       "(default: the data dir), then exit")
     kys.add_argument("dir", nargs="?", type=Path)
+    sub.add_parser("reset-auth", help="clear login locks and print a one-time recovery code")
     argv = ap.parse_args()
 
     if argv.command == "keys":
         from . import ops
         raise SystemExit(ops.keys(argv.dir or _load_config(config_mod.load).data_dir))
+
+    if argv.command == "reset-auth":
+        from . import ops
+        cfg = _load_config(config_mod.load)
+        own_data_dir(cfg.data_dir)
+        raise SystemExit(ops.reset_auth(cfg))
 
     if argv.command in ("doctor", "export", "purge"):
         from . import ops

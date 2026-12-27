@@ -247,7 +247,12 @@ async function post(path, body) {
   return j
 }
 
+const canPasskey = Boolean(window.isSecureContext && window.PublicKeyCredential &&
+  location.hostname !== '127.0.0.1' && location.hostname !== '[::1]' && location.hostname !== '::1')
+
 function explain(e) {
+  if (!canPasskey && e && (e.name === 'SecurityError' || e.name === 'TypeError' || e.name === 'NotSupportedError'))
+    return 'Passkeys need https or http://localhost. Choose Password or PIN, or open http://localhost:' + (location.port || '8766') + '.'
   if (e && e.name === 'NotAllowedError') return 'You closed the passkey prompt, or it timed out.'
   if (e && e.name === 'InvalidStateError') return 'This passkey is already registered here.'
   if (e && e.name === 'SecurityError') return 'Passkeys work only at ' + ORIGIN + '. Open the app there to use one.'
@@ -306,10 +311,12 @@ function pick(k) {
 
 function codeView(recovery) {
   $('code-hint').textContent = recovery ? 'Enter a recovery code. Then add a new way to log in.'
-                                        : 'Enter the setup code from setup-code.txt in the data folder. Then pick how you log in.'
+                                        : 'Enter the setup code from setup-code.txt in the data folder (in Docker: docker compose exec -u celine celine cat /data/app/setup-code.txt). Then pick how you log in.'
   $('code-label').textContent = recovery ? 'Recovery code' : 'Setup code'
   $('back').hidden = !recovery
-  pick('passkey')
+  const rec = document.querySelector('.card[data-kind="passkey"] small')
+  if (rec) rec.hidden = !canPasskey
+  pick(canPasskey ? 'passkey' : 'password')
   show('v-code')
   $('code').focus()
 }

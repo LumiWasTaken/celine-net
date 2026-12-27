@@ -1,4 +1,4 @@
-"""celine doctor, celine export, celine purge, celine keys."""
+"""celine doctor, celine export, celine purge, celine keys, celine reset-auth."""
 from __future__ import annotations
 
 import json
@@ -30,6 +30,26 @@ def keys(data_dir: Path) -> int:
     made = keys_mod.ensure(data_dir)
     print(f"keys: {data_dir / 'keys'}: " + (", ".join(made) + " made" if made else "all there"))
     return 0
+
+
+def reset_auth(cfg: config_mod.Config) -> int:
+    """Keeps existing passkeys, passwords and PINs, clears login locks, and prints a
+    one-time recovery code (or the setup code when no login is set up yet)."""
+    from .auth import Auth
+    auth = Auth.open(cfg.data_dir, lambda: "")
+    try:
+        if not auth.store.has_credentials():
+            auth.announce_setup_code()
+            code = auth.setup_code_file.read_text().strip()
+            print(f"No login is set up yet. Enter this setup code on the login page:\n\n  {code}\n")
+            return 0
+        code = auth.store.issue_recovery_code()
+        print("Cleared login locks. Existing passkeys, passwords and PINs are kept.\n"
+              "Press 'Use a recovery code' on the login page and enter:\n\n"
+              f"  {code}\n")
+        return 0
+    finally:
+        auth.store.close()
 
 
 def doctor(cfg: config_mod.Config) -> int:
