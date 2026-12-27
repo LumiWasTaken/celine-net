@@ -185,19 +185,28 @@ def reported_caps(m: dict[str, Any]) -> list[str] | None:
     nothing."""
     arch = m.get("architecture") if isinstance(m.get("architecture"), dict) else {}
     told = m.get("capabilities") if isinstance(m.get("capabilities"), dict) else {}
-    params = set(m.get("supported_parameters") or [])
+    raw_params = m.get("supported_parameters")
+    params = set(raw_params) if isinstance(raw_params, list) else set()
     mparams = m.get("parameters") if isinstance(m.get("parameters"), dict) else {}
     mods = m.get("modalities") if isinstance(m.get("modalities"), dict) else {}
-    if not (arch or told or params or "use_vision" in mparams or "vision" in mods):
+    told_known = any(k in told for k in ("function_calling", "tools", "vision", "multimodal"))
+    if not (arch or told_known or raw_params is not None
+            or "use_vision" in mparams or "vision" in mods):
         return None
     # a decision model (System One, /v1/systemone): probabilities out, never text
     if "decisions" in (arch.get("output_modalities") or []):
         return ["decisions"]
     caps = ["chat"]
-    if "tools" in params or told.get("function_calling") or (not arch and not told and not params):
+    explicit_no_tools = (
+        (raw_params is not None and "tools" not in params)
+        or told.get("function_calling") is False
+        or told.get("tools") is False
+    )
+    if ("tools" in params or told.get("function_calling") or told.get("tools")
+            or not explicit_no_tools):
         caps.append("tools")
     if ("image" in (arch.get("input_modalities") or []) or told.get("vision")
-            or mparams.get("use_vision") or mods.get("vision")):
+            or told.get("multimodal") or mparams.get("use_vision") or mods.get("vision")):
         caps.append("vision")
     return caps
 
@@ -494,15 +503,22 @@ async def _detect(base_url: str, key: str | None, transport) -> tuple[str | None
             return "tabby", True
         if await listed(f"{root}/running", "running") is not None:
             return "llama-swap", True
-        if await listed(f"{root}/api/tags", "models") is not None:
-            return "ollama", True
         if await listed(f"{root}/system_stats", "devices") is not None:
             return "comfyui", True
         models = await listed(f"{base_url.rstrip('/')}/models", "data",
                               headers("openai", key))
+        if models is not None and (
+            any(isinstance(m, dict) and (
+                m.get("owned_by") == "llamacpp"
+                or (isinstance(m.get("status"), dict) and "value" in m["status"])
+            ) for m in models)
+            or await listed(f"{root}/props", "default_generation_settings",
+                            headers("openai", key), dict) is not None
+        ):
+            return "llama-server", True
+        if await listed(f"{root}/api/tags", "models") is not None:
+            return "ollama", True
         if models is not None:
-            if any(isinstance(m, dict) and m.get("owned_by") == "llamacpp" for m in models):
-                return "llama-server", True
             return "openai", True
     return None, answered
 

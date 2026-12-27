@@ -74,6 +74,20 @@ async def test_llama_server_states_the_size_it_runs_with_and_its_caps():
     assert found["embed-a"]["guessed"], "it states no caps: a guess"
 
 
+async def test_llama_server_with_ollama_shim_detects_as_llama_server_and_keeps_tools():
+    routes = {
+        "/api/tags": {"models": [{"name": "gemma-4-12b"}]},
+        "/v1/models": {"data": [{"id": "gemma-4-12b", "owned_by": "llamacpp",
+                                 "capabilities": {"completion": True}}]},
+    }
+    kind, answered, url = await kinds.detect("http://home:9931/v1", transport=_server(routes))
+    assert (kind, answered, url) == ("llama-server", True, "http://home:9931/v1")
+    found = await kinds.discover("llama-server", url, transport=_server(routes))
+    assert found[0]["caps"] == ["chat", "tools"] and found[0].get("guessed") is True
+    mm = kinds.reported_caps({"id": "gemma-4", "capabilities": {"completion": True, "multimodal": True}})
+    assert mm == ["chat", "tools", "vision"]
+
+
 async def test_tabby_states_the_size_its_loaded_model_runs_with():
     found = {m["id"]: m for m in await kinds.discover(
         "tabby", "http://gpu:11434/v1", transport=_server({
