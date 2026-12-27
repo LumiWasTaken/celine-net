@@ -1,5 +1,5 @@
 /* Settings, Features (/settings/features): the server's tiers in its order (FeatureTiers),
-   each under its SubHead: Core, its rows on and fixed (no switch to flip); Built-in
+   each under its SubHead (Settings leaves out Core, whose rows never change): Built-in
    and Plugins, one row per feature: its label (its `help` behind a "?"), its switch (off
    and greyed while the service is missing or not set up, its `needs` sentence under it and
    in a toast on a click), saved on each change (the whole object). A feature with a setup
@@ -56,7 +56,7 @@ export function Features() {
       <Section>
         {res.data ? (
           <div title={online ? undefined : OFFLINE_TITLE}>
-            <FeatureTiers view={{ ...res.data, features: { ...res.data.features, ...save.pending } }} disabled={!online}
+            <FeatureTiers view={{ ...res.data, tiers: res.data.tiers.filter(t => t.id !== 'core'), features: { ...res.data.features, ...save.pending } }} disabled={!online}
                           onChange={f => Object.entries(f).forEach(([id, on]) => { if (on !== (save.pending[id] ?? res.data!.features[id])) save.set(id, on) })}
                           open={open} onOpen={setOpen} forms={forms} setForms={setForms} reprobe={reprobeOne} />
             {save.error && <InlineError compact message={save.error} onRetry={save.flush} />}

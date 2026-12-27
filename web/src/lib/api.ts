@@ -532,7 +532,7 @@ type SubAgent = { id: string; name: string; access: 'read' | 'work'; folder: str
 
 export type Snapshot = {
   conversation: {
-    id: string; title: string; seq: number; archived_at: string | null
+    id: string; title: string; seq: number; archived_at: string | null; trashed_at?: string | null
     agent_of: string | null; agents: SubAgent[]
     /** a sub-agent's name, null for any other */
     agent_name?: string | null

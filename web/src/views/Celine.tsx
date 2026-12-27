@@ -237,6 +237,9 @@ export function Celine({ active, status, sidebarOpen, onSidebar }: {
     if (ev.type === 'artifact.updated' && ev.n === 1 && !ev.yours && ev.conversation === selected && typeof ev.id === 'string') {
       showArtifact(ev.id)
     }
+    if ((ev.type === 'conversation.deleted' || ev.type === 'conversation.restored') && ev.id === selected && selected) {
+      snapshotAgain(selected)
+    }
   })
 
   const rename = useCallback((id: string, title: string) => {
@@ -373,19 +376,23 @@ export function Celine({ active, status, sidebarOpen, onSidebar }: {
   // whom the composer writes to: the sub-agent in its conversation, the agent in its own
   const writingTo = above ? convo.conversation?.agent_name ?? conversationTitle : name
   const isArchived = current ? !!current.archived_at : !!convo.conversation?.archived_at
+  const isTrashed = !!convo.conversation?.trashed_at
+    || (trashed.data?.rows ?? []).some(c => c.id === selected || c.agents.some(a => a.id === selected))
   const headMore = current ? [
     { label: 'Rename', icon: Pencil, onSelect: () => setRenaming(current.id) },
     ...(!current.agent_of ? [{ label: current.pinned ? 'Unpin' : 'Pin', icon: current.pinned ? PinOff : Pin, onSelect: () => void togglePin(current) }] : []),
     { label: 'Reminders', icon: Bell, onSelect: () => setRemindersOpen(true) },
     ...(galleryImages.length ? [{ label: 'Images', icon: Images, onSelect: () => setGalleryIndex(galleryImages.length - 1) }] : []),
     { label: 'Export', icon: Download, onSelect: () => exportOne(current) },
-    'sep' as const,
-    ...(isArchived || current.agent_of ? [] : [{ label: 'Archive', icon: Archive, onSelect: () => void archive(current, true) }, 'sep' as const]),
-    { label: 'Move to Trash', icon: Trash2, danger: true, onSelect: () => setConfirmTrash(current.id) },
+    ...(isTrashed ? [] : [
+      'sep' as const,
+      ...(isArchived || current.agent_of ? [] : [{ label: 'Archive', icon: Archive, onSelect: () => void archive(current, true) }, 'sep' as const]),
+      { label: 'Move to Trash', icon: Trash2, danger: true, onSelect: () => setConfirmTrash(current.id) },
+    ]),
   ] : []
 
   // the head's buttons beside its name: the panel, More, then "running" and Restore as they show
-  const headActs = 1 + (current ? 1 : 0) + (runningJobs > 0 ? 1 : 0) + (isArchived && current ? 1 : 0) + (convo.plan?.steps.length ? 1 : 0)
+  const headActs = 1 + (current ? 1 : 0) + (runningJobs > 0 ? 1 : 0) + ((isTrashed && selected) || (isArchived && current) ? 1 : 0) + (convo.plan?.steps.length ? 1 : 0)
 
   const listHead = <>
     <PlaceHead search={{ value: query, onChange: setQuery, label: 'Search chats', loading: !!q && found.loading }}
@@ -453,8 +460,12 @@ export function Celine({ active, status, sidebarOpen, onSidebar }: {
                          <Button icon={LoaderCircle} variant="ghost" className="chat-jobs" title={`${count(runningJobs, 'background job')} running`}
                                  onClick={() => openPanel('model')}>{`${runningJobs} running`}</Button>
                        )}
-                       {/* an archived conversation says so by its one way back */}
-                       {isArchived && current && <Button icon={RotateCcw} onClick={() => void archive(current, false)}>Restore</Button>}
+                       {/* a trashed or archived conversation says so by its one way back */}
+                       {isTrashed && selected ? (
+                         <Button icon={RotateCcw} onClick={() => void attempt(() => api.restoreConversation(selected))}>Restore</Button>
+                       ) : isArchived && current && (
+                         <Button icon={RotateCcw} onClick={() => void archive(current, false)}>Restore</Button>
+                       )}
                        <IconButton icon={PanelRight} label="Side panel" pressed={drawerOpen} iconSize="lg"
                                    onClick={() => (drawerOpen ? setDrawerOpen(false) : openPanel(panelTab))} />
                      </>}
@@ -507,7 +518,7 @@ export function Celine({ active, status, sidebarOpen, onSidebar }: {
 
           <Composer handle={composer} conversationId={selected} exists={!!current} active={active && !drawerOpen} name={writingTo}
                     running={convo.running} offline={offline} sending={!!pending} pending={!!shownPending}
-                    empty={empty} hidden={missing} closed={null} settings={convo.settings}
+                    empty={empty} hidden={missing} closed={isTrashed ? 'This chat is in the Trash. Restore it to continue.' : null} settings={convo.settings}
                     draftSettings={newSettings} onDraftSettings={setNewSettings} onModelPanel={() => openPanel('model')}
                     onSend={post} onStop={() => void stop()} setNote={setNote} onCompact={onCompact}
                     toNew={toNew} attempt={attempt} onReminders={current ? () => setRemindersOpen(true) : undefined}
