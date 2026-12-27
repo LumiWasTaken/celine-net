@@ -34,7 +34,7 @@ async def snapshot(store, cid: str, llm=None) -> dict:
         conv = c.execute(
             "SELECT id, title, pinned, trigger_key, active_leaf_id, trim_below, "
             "next_seq - 1 AS seq, created_at, updated_at, agent_of, agent_name, "
-            "access, kind, notebook_folder, archived_at, notes_off "
+            "access, kind, notebook_folder, archived_at, trashed_at, notes_off "
             "FROM conversations WHERE id=?", (cid,)).fetchone()
         if conv is None:
             raise KeyError(cid)

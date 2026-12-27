@@ -306,3 +306,22 @@ async def test_a_turn_names_the_tokens_its_requests_used(store):
     t1, t2 = got["events"]
     assert t1["detail"] == "m, 12 s, 2,700 input tokens, 75 output tokens"
     assert t2["detail"] == "m, 3 s", "a server that counted nothing: no count"
+
+
+@pytest.mark.anyio
+async def test_trashed_conversations_leave_events_until_restored(store, monkeypatch):
+    monkeypatch.setattr(events, "_now", lambda: datetime(2026, 10, 1, 12, tzinfo=timezone.utc))
+    cid, _ = await _rows(store)
+    assert await conversations.delete(store, cid)
+    tabs = await store.read(lambda c: events.tabs(c, CFG))
+    assert tabs == [
+        {"id": "guard", "label": "Guard", "total": 0, "failed": 0},
+        {"id": "agent", "label": "Celine", "total": 0, "failed": 0},
+        {"id": "background", "label": "Background", "total": 1, "failed": 1}], \
+        "every event of the trashed chat is hidden across all tabs; the global run stays"
+    assert await conversations.restore(store, cid)
+    restored = await store.read(lambda c: events.tabs(c, CFG))
+    assert restored == [
+        {"id": "guard", "label": "Guard", "total": 5, "failed": 0},
+        {"id": "agent", "label": "Celine", "total": 8, "failed": 2},
+        {"id": "background", "label": "Background", "total": 3, "failed": 2}]

@@ -622,11 +622,20 @@ EXACT_MAX = 6000          # a filter that leaves at most this many passages is s
 
 
 def _filters(chat_ids: Sequence[int] | None, ts_from: int | None, ts_to: int | None,
-             col: str = "") -> tuple[str, list[Any]]:
+             col: str = "", *, exclude_chat_ids: Sequence[int] | None = None,
+             person_ids: Sequence[int] | None = None) -> tuple[str, list[Any]]:
     where, args = [], []
     if chat_ids is not None:
         where.append(f"{col}chat_id IN ({','.join('?' * len(chat_ids)) or 'NULL'})")
         args.extend(int(c) for c in chat_ids)
+    if exclude_chat_ids:
+        where.append(f"{col}chat_id NOT IN ({','.join('?' * len(exclude_chat_ids))})")
+        args.extend(int(c) for c in exclude_chat_ids)
+    if person_ids is not None:
+        where.append(
+            f"EXISTS (SELECT 1 FROM passage_people pp WHERE pp.passage_id = {col}passage_id "
+            f"AND pp.person_id IN ({','.join('?' * len(person_ids)) or 'NULL'}))")
+        args.extend(int(p) for p in person_ids)
     if ts_from is not None:
         where.append(f"{col}start_ts >= ?")
         args.append(int(ts_from))
@@ -638,7 +647,9 @@ def _filters(chat_ids: Sequence[int] | None, ts_from: int | None, ts_to: int | N
 
 def dense(conn: sqlite3.Connection, q: Vec, k: int = 50, *,
           chat_ids: Sequence[int] | None = None, ts_from: int | None = None,
-          ts_to: int | None = None) -> list[tuple[int, float]]:
+          ts_to: int | None = None,
+          exclude_chat_ids: Sequence[int] | None = None,
+          person_ids: Sequence[int] | None = None) -> list[tuple[int, float]]:
     """(passage id, cosine similarity), best first. Empty when another model (its
     fingerprint) made the index.
 
@@ -658,7 +669,8 @@ def dense(conn: sqlite3.Connection, q: Vec, k: int = 50, *,
         return []
     if meta["dims"] != q.dims:
         raise SemanticError("the query vector and the index have different widths")
-    where, args = _filters(chat_ids, ts_from, ts_to, "b.")
+    where, args = _filters(chat_ids, ts_from, ts_to, "b.",
+                           exclude_chat_ids=exclude_chat_ids, person_ids=person_ids)
     if where:
         n = conn.execute(f"SELECT COUNT(*) FROM passage_bits b WHERE 1{where}", args).fetchone()[0]
         if n <= EXACT_MAX:

@@ -259,6 +259,8 @@ def _bug(r, cfg) -> dict:
             "open": f"/intercom/{r['thread']}"}
 
 
+_NOT_TRASHED = ("NOT EXISTS (SELECT 1 FROM conversations cv "
+                "WHERE cv.id = {cid} AND cv.trashed_at IS NOT NULL)")
 # its chats' turns and calls are its own; a mission's, a sub-agent's or a background task's
 # are background work
 _TAB = "CASE cv.kind WHEN 'chat' THEN 'agent' ELSE 'background' END AS tab"
@@ -268,7 +270,7 @@ _TOOL_SQL = ("SELECT '{k}:' || t.id AS id, coalesce(t.started_at, m.created_at) 
              "t.display "
              "FROM tool_calls t JOIN messages m ON m.id = t.message_id "
              "JOIN conversations cv ON cv.id = m.conversation_id "
-             "WHERE t.name {op} " + _NB)
+             "WHERE cv.trashed_at IS NULL AND t.name {op} " + _NB)
 
 # The order is the Type filter's.
 SOURCES = {s.kind: s for s in (
@@ -277,26 +279,30 @@ SOURCES = {s.kind: s for s in (
            "t.state IN ('failed','interrupted') AS failed, t.conversation_id AS cid, "
            "t.root_message_id AS mid, t.id AS tid, " + _TAB + ", t.state, t.reason, t.model, "
            "t.backend_id, t.finished_at FROM turns t "
-           "JOIN conversations cv ON cv.id = t.conversation_id", _turn),
+           "JOIN conversations cv ON cv.id = t.conversation_id "
+           "WHERE cv.trashed_at IS NULL", _turn),
     Source("tool", "Tools", _TOOL_SQL.format(k="tool", op="NOT IN"), _call),
     Source("notebook", "Notebook", _TOOL_SQL.format(k="notebook", op="IN"), _note),
     Source("job", "Background jobs",
            "SELECT 'job:' || j.id AS id, j.created_at AS at, "
            "j.state IN ('failed','timeout','interrupted') AS failed, j.conversation_id AS cid, "
            "tc.message_id AS mid, j.origin_turn_id AS tid, 'background' AS tab, j.tool_name, j.state, j.result, "
-           "j.finished_at FROM jobs j LEFT JOIN tool_calls tc ON tc.id = j.tool_call_id", _job),
+           "j.finished_at FROM jobs j LEFT JOIN tool_calls tc ON tc.id = j.tool_call_id "
+           "WHERE " + _NOT_TRASHED.format(cid="j.conversation_id"), _job),
     Source("message", "Intercom",
            "SELECT 'message:' || i.id AS id, i.created_at AS at, 0 AS failed, "
            "substr(i.from_addr, 7) AS cid, NULL AS mid, NULL AS tid, 'agent' AS tab, i.id AS iid, i.thread, "
            "i.text, i.due_at, i.cancelled_at FROM intercom i "
            "WHERE i.from_addr LIKE 'agent:%' AND (', ' || i.to_addr || ', ') LIKE '%, user, %' "
+           "AND " + _NOT_TRASHED.format(cid="substr(i.from_addr, 7)") + " "
            "AND NOT EXISTS (SELECT 1 FROM bugreports b WHERE b.thread = i.id)",   # Bugs has it
            _message),
     Source("run", "Runs",
            "SELECT 'run:' || r.id AS id, coalesce(r.started_at, r.finished_at, r.created_at) "
            "AS at, r.state = 'failed' AS failed, r.conversation_id AS cid, NULL AS mid, "
            "NULL AS tid, 'background' AS tab, r.id AS rid, r.label, r.night, r.state, r.reason, r.error, "
-           "r.finished_at, r.started_by FROM runs r WHERE r.state != 'waiting'", _run),
+           "r.finished_at, r.started_by FROM runs r "
+           "WHERE r.state != 'waiting' AND " + _NOT_TRASHED.format(cid="r.conversation_id"), _run),
     Source("guard", "Decisions",
            "SELECT 'guard:' || g.id AS id, g.created_at AS at, "
            "g.decision = 'failed' AS failed, "
@@ -304,23 +310,26 @@ SOURCES = {s.kind: s for s in (
            "g.id AS gid, "
            "g.tool, "
            "g.decision, g.why, g.does, g.froze, g.mode, g.rule, g.piece, g.source, g.quote, "
-           "g.class, g.sink FROM guard_decisions g",
+           "g.class, g.sink FROM guard_decisions g "
+           "WHERE " + _NOT_TRASHED.format(cid="g.conversation_id"),
            _guard),
     Source("freeze", "Freezes",
            "SELECT 'freeze:' || f.id AS id, f.at, 0 AS failed, f.conversation_id AS cid, "
            "NULL AS mid, f.turn_id AS tid, 'guard' AS tab, 0 AS unfreeze, f.by, f.why, "
-           "NULL AS frozen_at FROM freezes f UNION ALL "
+           "NULL AS frozen_at FROM freezes f "
+           "WHERE " + _NOT_TRASHED.format(cid="f.conversation_id") + " UNION ALL "
            "SELECT 'unfreeze:' || f.id, f.unfrozen_at, 0, f.conversation_id, NULL, f.turn_id, "
-           "'guard', 1, f.unfrozen_by, f.why, f.at FROM freezes f WHERE f.unfrozen_at IS NOT NULL",
+           "'guard', 1, f.unfrozen_by, f.why, f.at FROM freezes f "
+           "WHERE f.unfrozen_at IS NOT NULL AND " + _NOT_TRASHED.format(cid="f.conversation_id"),
            _freeze),
     Source("pass", "Exceptions",
            "SELECT 'pass:' || p.id AS id, p.created_at AS at, 0 AS failed, "
            "p.conversation_id AS cid, NULL AS mid, NULL AS tid, 'guard' AS tab, p.rule, p.until, p.why "
-           "FROM guard_passes p", _pass),
+           "FROM guard_passes p WHERE " + _NOT_TRASHED.format(cid="p.conversation_id"), _pass),
     Source("work", "Titles, moods and descriptions",
            "SELECT 'work:' || w.id AS id, w.created_at AS at, w.state = 'failed' AS failed, "
            "w.conversation_id AS cid, NULL AS mid, NULL AS tid, 'background' AS tab, w.kind, w.state, w.error, "
-           "w.finished_at FROM work w", _work),
+           "w.finished_at FROM work w WHERE " + _NOT_TRASHED.format(cid="w.conversation_id"), _work),
     Source("agent", "Persona",
            "SELECT 'agent:' || v.id AS id, v.created_at AS at, 0 AS failed, NULL AS cid, "
            "NULL AS mid, NULL AS tid, 'agent' AS tab, v.of, v.change FROM text_versions v "
@@ -328,7 +337,8 @@ SOURCES = {s.kind: s for s in (
     Source("bugreport", "Bugs",
            "SELECT 'bugreport:' || b.id AS id, b.created_at AS at, 0 AS failed, "
            "b.conversation_id AS cid, NULL AS mid, NULL AS tid, 'agent' AS tab, b.title, b.severity, b.what, "
-           "b.state, b.thread FROM bugreports b", _bug),
+           "b.state, b.thread FROM bugreports b "
+           "WHERE " + _NOT_TRASHED.format(cid="b.conversation_id"), _bug),
 )}
 
 

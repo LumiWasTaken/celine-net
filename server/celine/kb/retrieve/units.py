@@ -271,20 +271,9 @@ class Units:
         # a passage starting just before the range can still reach into it
         lo = scope.ts_from - 6 * 3_600_000 if scope.ts_from is not None else None
         trashed = _trashed(conn)
-        k = n * (3 if scope.filters_people or trashed else 1)
-        hits = passages.dense(conn, quantize(qvec, dims, fp), k, chat_ids=chats, ts_from=lo,
-                              ts_to=scope.ts_to)
-        ids = [h[0] for h in hits]
-        if trashed and ids:
-            out = {r[0] for r in conn.execute(
-                f"SELECT id FROM passages WHERE id IN ({','.join('?' * len(ids))}) AND chat_id IN "
-                f"({','.join('?' * len(trashed))})", [*ids, *trashed])}
-            ids = [i for i in ids if i not in out]
-        if scope.filters_people and ids:
-            marks = ",".join("?" * len(ids))
-            who = sorted((scope.senders or {}).get(self.kb, ())) + ([-1] if scope.me else [])
-            ok = {r[0] for r in conn.execute(
-                f"SELECT DISTINCT passage_id FROM passage_people WHERE passage_id IN ({marks}) "
-                f"AND person_id IN ({','.join('?' * len(who)) or 'NULL'})", [*ids, *who])}
-            ids = [i for i in ids if i in ok]
-        return ids[:n]
+        who = (sorted((scope.senders or {}).get(self.kb, ())) + ([-1] if scope.me else [])) \
+            if scope.filters_people else None
+        hits = passages.dense(conn, quantize(qvec, dims, fp), n, chat_ids=chats, ts_from=lo,
+                              ts_to=scope.ts_to, exclude_chat_ids=trashed or None,
+                              person_ids=who)
+        return [h[0] for h in hits[:n]]
