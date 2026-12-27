@@ -16,8 +16,8 @@ One instruction in plain English (Chinese works too): say the change, then what 
 "Change the background to a sunny beach, preserving the person." "Make it winter, snow
 on the roofs, keep the composition."
 
-- With several images, name each by its number in the order given: `source` is image 1,
-  `source2` image 2, up to `source4` image 4. Say the role of each: "Dress the person in
+- With several images in `sources`, name each by its 1-based number in order: the first
+  entry is image 1, the second image 2, up to 4. Say the role of each: "Dress the person in
   image 1 in the outfit from image 2. Preserve the person's identity and pose." "Put the
   woman from image 1 and the man from image 2 side by side on the bench in image 3."
 - One change per instruction; for a second change edit the result again.

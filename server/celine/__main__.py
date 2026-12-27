@@ -81,7 +81,7 @@ def own_data_dir(data_dir: Path) -> None:
     os.umask(0o077)
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     st = data_dir.stat()
-    if st.st_uid == os.getuid() and st.st_mode & 0o077:
+    if hasattr(os, "getuid") and st.st_uid == os.getuid() and st.st_mode & 0o077:
         data_dir.chmod(0o700)
 
 

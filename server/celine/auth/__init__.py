@@ -216,7 +216,8 @@ class Auth:
             try:
                 fd = os.open(self.setup_code_file, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
                 try:
-                    os.fchmod(fd, 0o600)            # a file from before keeps its mode
+                    if hasattr(os, "fchmod"):
+                        os.fchmod(fd, 0o600)        # a file from before keeps its mode
                     os.write(fd, (code + "\n").encode())
                 finally:
                     os.close(fd)

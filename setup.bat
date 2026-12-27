@@ -360,11 +360,14 @@ for /f "usebackq eol=# tokens=1,* delims==" %%a in (".env") do (
     if /i "%%a"=="CELINE_PUBLISH" if not "%%b"=="" set "PUBLISH_RAW=%%b"
     if /i "%%a"=="TZ" if not "%%b"=="" set "TZ_VAL=%%b"
 )
-for /f "tokens=1,2 delims=:" %%x in ("%PUBLISH_RAW%") do (
+set "_P=%PUBLISH_RAW%"
+:parse_port
+for /f "tokens=1,* delims=:" %%x in ("%_P%") do (
     if "%%y"=="" (
         set "APP_PORT=%%x"
     ) else (
-        set "APP_PORT=%%y"
+        set "_P=%%y"
+        goto :parse_port
     )
 )
 exit /b 0
@@ -391,12 +394,14 @@ exit /b 0
 
 :detect_tz
 set "_TZ=UTC"
-where powershell >nul 2>nul
-if errorlevel 1 (
+set "_PS="
+where pwsh >nul 2>nul && set "_PS=pwsh"
+if "%_PS%"=="" where powershell >nul 2>nul && set "_PS=powershell"
+if "%_PS%"=="" (
     set "%~1=UTC"
     exit /b 0
 )
-for /f "usebackq delims=" %%t in (`powershell -NoProfile -Command "$i=''; if ([System.TimeZoneInfo]::TryConvertWindowsIdToIanaId([System.TimeZoneInfo]::Local.Id, [ref]$i) -and $i) { Write-Output $i } else { Write-Output 'UTC' }" 2^>nul`) do set "_TZ=%%t"
+for /f "usebackq delims=" %%t in (`%_PS% -NoProfile -Command "$i=''; try { if ([System.TimeZoneInfo]::TryConvertWindowsIdToIanaId([System.TimeZoneInfo]::Local.Id, [ref]$i) -and $i) { Write-Output $i } else { Write-Output 'UTC' } } catch { Write-Output 'UTC' }" 2^>nul`) do set "_TZ=%%t"
 set "%~1=%_TZ%"
 exit /b 0
 

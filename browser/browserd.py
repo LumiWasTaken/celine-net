@@ -889,7 +889,7 @@ def act(tab: Tab, step: dict, parents: dict, focus: str | None = None) -> tuple 
         cdp("Page.reload", session=s)
     elif do == "upload":
         node = node_of(tab, target)
-        raw_files = step.get("files") if isinstance(step.get("files"), list) else text.split()
+        raw_files = step["files"] if isinstance(step.get("files"), list) and step["files"] else text.split()
         files = [_upload_path(f) for f in raw_files]
         try:
             cdp("DOM.setFileInputFiles", {"files": files, "backendNodeId": node.backend},

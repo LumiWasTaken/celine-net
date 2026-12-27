@@ -264,6 +264,10 @@ class _Reconnect(Exception):
     """Requested reconnect (does not count as a crash)."""
 
 
+class _ConfigError(ValueError):
+    """Permanent MCP server configuration error (do not retry indefinitely)."""
+
+
 class Supervisor:
     def __init__(self, cfg, store, registry, kbs=None, ping_seconds: float = 15.0,
                  backoff_seconds: float = 1.0, poll_seconds: float = 0.2):
@@ -398,7 +402,7 @@ class Supervisor:
             except _Reconnect:
                 skill.client = None
                 continue
-            except ValueError as e:
+            except _ConfigError as e:
                 skill.client = None
                 skill.status = "dead"
                 skill.error = str(e)
@@ -455,18 +459,18 @@ class Supervisor:
         timeout = float(self.cfg.r("tool_timeout_seconds"))
         if cfg.transport == "stdio":
             if not cfg.command:
-                raise ValueError("stdio server has no command")
+                raise _ConfigError("stdio server has no command")
             params = StdioServerParameters(
                 command=cfg.command, args=cfg.args,
                 env={**get_default_environment(), **cfg.env})
             return Client(params, read_timeout_seconds=timeout)
         if cfg.transport in ("http", "streamable-http"):
             if not cfg.url:
-                raise ValueError("http server has no url")
+                raise _ConfigError("http server has no url")
             transport = streamable_http_client(
                 cfg.url, http_client=create_mcp_http_client(headers=cfg.headers or None))
             return Client(transport, read_timeout_seconds=timeout)
-        raise ValueError(f"unknown transport {cfg.transport!r}")
+        raise _ConfigError(f"unknown transport {cfg.transport!r}")
 
     # ---- calls -------------------------------------------------------------------------
     def _spec(self, skill: McpSkill, t: dict[str, Any]) -> ToolSpec:

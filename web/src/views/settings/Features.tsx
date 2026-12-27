@@ -85,8 +85,9 @@ export function FeatureTiers({ view, disabled = false, about = false, free = fal
   setForms?: (f: Record<string, unknown>) => void
   reprobe?: (id: string) => Promise<void>
 }) {
+  const CONTAINER_ADDONS = new Set(['shellbox', 'browser', 'web', 'discord', 'whatsapp'])
   const isUnstartedAddon = (f: Feature) =>
-    free && view.features[f.id] === false && (f.state === 'missing' || f.state === 'unset')
+    free && CONTAINER_ADDONS.has(f.id) && view.features[f.id] === false && (f.state === 'missing' || f.state === 'unset')
   const renderRow = (f: Feature) => {
     // a feature with a page of its own links to it (Guard; Images & Music, a
     // plugin's form page and a connector's source page while on); a plugin's form

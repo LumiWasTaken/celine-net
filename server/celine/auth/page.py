@@ -370,7 +370,19 @@ $('v-code').onsubmit = ev => { ev.preventDefault(); void busy($('add'), async ()
 $('to-recovery').onclick = () => codeView(true)
 $('back').onclick = () => show('v-login')
 $('copy').onclick = () => busy($('copy'), async () => {
-  await navigator.clipboard.writeText([...$('codes').children].map(li => li.textContent).join('\n'))
+  const txt = [...$('codes').children].map(li => li.textContent).join('\n')
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(txt)
+  } else {
+    const ta = document.createElement('textarea')
+    ta.value = txt
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    document.body.appendChild(ta)
+    ta.select()
+    document.execCommand('copy')
+    ta.remove()
+  }
   $('copy').textContent = 'Copied'
 })
 $('done').onclick = () => location.replace('/')

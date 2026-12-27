@@ -15,7 +15,7 @@ night." Not a description of the finished image.
 
 - Refer to things plainly: the shirt, the background. With one image, never write <image1>
   in a normal edit (only the anime recipe below uses it, as written).
-- Two people with portraits: the second one's picture goes in `source2`. Name them
+- Two people with portraits: pass both pictures in `sources` in order. Name them
   "the woman in <image1>" and "the woman in <image2>", and say what changes: the place,
   the pose, the clothes.
 - Width and height are not read: the edit comes out in the source's shape at about 1
