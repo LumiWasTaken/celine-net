@@ -42,7 +42,7 @@ def _cfg(sid="echo", **kw):
 
 async def test_tools_appear_calls_round_trip_and_a_crash_comes_back(store):
     reg = Registry()
-    sup = Supervisor(_cfg(), store, reg, ping_seconds=0.5)
+    sup = Supervisor(_cfg(), store, reg, ping_seconds=0.5, backoff_seconds=0.02, poll_seconds=0.02)
     async with anyio.create_task_group() as tg:
         await sup.start(tg)
         skill = sup.skills["echo"]
@@ -73,7 +73,7 @@ async def test_connector_records_render_as_citable_archive_lines(store, tmp_path
     kb = ChatKB(id="chatlink", title="Chat link", platform="discord", path=tmp_path / "c.db")
     reg = Registry()
     sup = Supervisor(_cfg("chatlink", kb="chatlink"), store, reg, kbs=_KBs(kb),
-                     ping_seconds=0.5)
+                     ping_seconds=0.5, backoff_seconds=0.02, poll_seconds=0.02)
     async with anyio.create_task_group() as tg:
         await sup.start(tg)
         await until(lambda: sup.skills["chatlink"].status == "up")
@@ -187,7 +187,7 @@ async def test_a_url_server_stays_down_with_its_reason_and_comes_back_by_itself(
     reg = Registry()
     cfg = _cfg("away", transport="http", command=None, args=[], url="http://127.0.0.1:9/mcp",
                startup_timeout_seconds=1, max_restarts=0)
-    sup = Supervisor(cfg, store, reg, ping_seconds=0.5)
+    sup = Supervisor(cfg, store, reg, ping_seconds=0.5, backoff_seconds=0.02, poll_seconds=0.02)
     connect = sup._connect
     async with anyio.create_task_group() as tg:
         await sup.start(tg)
@@ -206,7 +206,7 @@ async def test_a_url_server_stays_down_with_its_reason_and_comes_back_by_itself(
 async def test_a_server_the_app_starts_is_dead_past_max_restarts(store):
     reg = Registry()
     sup = Supervisor(_cfg("gone", command="/nonexistent/server", max_restarts=0), store, reg,
-                     ping_seconds=0.5)
+                     ping_seconds=0.5, backoff_seconds=0.02, poll_seconds=0.02)
     async with anyio.create_task_group() as tg:
         await sup.start(tg)
         await until(lambda: sup.skills["gone"].status == "dead")

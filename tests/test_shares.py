@@ -76,6 +76,7 @@ def box(tmp_path, monkeypatch, stack_key):
     stack_key("shell", KEY)
     yield SimpleNamespace(d=d, home=h)
     server.shutdown()
+    server.server_close()
 
 
 class AgentApp(BaseHTTPRequestHandler):
@@ -110,6 +111,7 @@ def web():
     serve_in_thread(server)
     yield server.server_port
     server.shutdown()
+    server.server_close()
 
 
 @pytest.fixture
@@ -117,7 +119,7 @@ def echo():
     def handler(ws):
         for msg in ws:
             ws.send(msg)
-    server = serve(handler, "127.0.0.1", 0)
+    server = serve(handler, "127.0.0.1", 0, close_timeout=0.05)
     serve_in_thread(server)
     yield server.socket.getsockname()[1]
     server.shutdown()

@@ -16,6 +16,7 @@ import urllib.error
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 from chat_fixtures import until_sync
@@ -88,33 +89,55 @@ class Box:
             return r.read(), int(r.headers["X-Log-Size"])
 
 
-@pytest.fixture
-def box(tmp_path, monkeypatch):
+@pytest.fixture(scope="module")
+def _box_host():
     spec = importlib.util.spec_from_file_location("shellboxd_t", ROOT / "shellbox" / "shellboxd.py")
     d = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(d)
-    lib, home = tmp_path / "lib", tmp_path / "home"
-    home.mkdir()
     sock = Path(f"/tmp/sbx-{os.getpid()}-{id(d)}.sock")
     d.TMUX = ["tmux", "-S", str(sock), "-f", str(ROOT / "shellbox" / "etc" / "tmux.conf")]
-    d.MARKER, d.LOGS, d.CMD, d.RC = lib / "started", lib / "logs", lib / "cmd", tmp_path / "run.sh"
-    d.USER, d.HOME, d.AS_AGENT = getpass.getuser(), home, {}
-    d.ENV = {**d.ENV, "HOME": str(home), "USER": d.USER, "LOGNAME": d.USER}
+    d.USER, d.AS_AGENT = getpass.getuser(), {}
     d.KEY_HASH = hashlib.sha256(KEY.encode()).hexdigest()
-    d.START_WAIT, d.SETTLE, d.TICK, d.WAITING_FOR = 2.0, 0.5, 0.05, 0.3
+    base_env = dict(d.ENV)
+    with patch.object(os, "chown", lambda *a, **k: None):    # root's in the box
+        d.tmux_ok("start-server", ";", "set", "-s", "exit-empty", "off")
+        server = ThreadingHTTPServer(("127.0.0.1", 0), d.Handler)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+        try:
+            yield d, server.server_address[1], base_env
+        finally:
+            server.shutdown()
+            server.server_close()
+            d.tmux_ok("kill-server")
+            sock.unlink(missing_ok=True)
+
+
+@pytest.fixture
+def box(_box_host, tmp_path):
+    d, port, base_env = _box_host
+    lib, home = tmp_path / "lib", tmp_path / "home"
+    home.mkdir()
+    d.MARKER, d.LOGS, d.CMD, d.RC = lib / "started", lib / "logs", lib / "cmd", tmp_path / "run.sh"
+    d.HOME = home
+    d.ENV = {**base_env, "HOME": str(home), "USER": d.USER, "LOGNAME": d.USER}
+    d.START_WAIT, d.SETTLE, d.TICK, d.WAITING_FOR, d.ECHO_TICK = 2.0, 0.1, 0.02, 0.1, 0.02
+    d.MAX_TERMINALS, d.LOG_ROTATE = 8, 64 * 1024 * 1024
+    d.HOUSEKEEP_EVERY, d.CMD_GZIP_AFTER = 60, 3600
+    d.terms.clear()
+    d.ids_used.clear()
+    d.pending_notes.clear()
+    d.tmux_gone = False
+    d.housekept = 0.0
+    d.walked = (0.0, {})
     rc = tmp_path / "bashrc"
     rc.write_text(f". {d.RC}\nPS1='$ '\nHISTCONTROL=ignoreboth\n")
-    d.LAUNCH = f"exec bash --noprofile --rcfile {rc} -i"
-    monkeypatch.setattr(os, "chown", lambda *a, **k: None)    # root's in the box
+    d.LAUNCH = f"export HOME={home}; exec bash --noprofile --rcfile {rc} -i"
     d.make_dirs()
     d.install_rc()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), d.Handler)
-    server.daemon_threads = True
-    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
-    yield Box(d, server.server_address[1])
-    server.shutdown()
-    d.tmux_ok("kill-server")
-    sock.unlink(missing_ok=True)
+    yield Box(d, port)
+    for name in d.names():
+        d.tmux_ok("kill-session", "-t", d.target(name))
 
 
 def test_a_run_ends_with_its_exit_and_its_output(box):

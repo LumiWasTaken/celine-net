@@ -51,7 +51,8 @@ def _app(cfg, store):
     mount, routes = plugins_api.mount()
     app.router.routes.append(mount)
     services = app.state.services
-    services.mcp = Supervisor(cfg, store, services.registry, ping_seconds=0.5)
+    services.mcp = Supervisor(cfg, store, services.registry, ping_seconds=0.5,
+                              backoff_seconds=0.02, poll_seconds=0.02)
     return app, services, routes
 
 

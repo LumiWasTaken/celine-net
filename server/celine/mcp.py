@@ -260,12 +260,15 @@ def _hints(t: dict[str, Any]) -> Annotations:
 
 
 class Supervisor:
-    def __init__(self, cfg, store, registry, kbs=None, ping_seconds: float = 15.0):
+    def __init__(self, cfg, store, registry, kbs=None, ping_seconds: float = 15.0,
+                 backoff_seconds: float = 1.0, poll_seconds: float = 0.2):
         self.cfg = cfg
         self.store = store
         self.registry = registry
         self.kbs = kbs
         self.ping_seconds = ping_seconds
+        self.backoff_seconds = backoff_seconds
+        self.poll_seconds = poll_seconds
         self.skills: dict[str, McpSkill] = {}
 
     async def start(self, tg: anyio.abc.TaskGroup) -> None:
@@ -363,11 +366,11 @@ class Supervisor:
             while not await self._answers(cfg.url):
                 if skill.proc.returncode is not None:
                     raise RuntimeError(f"{cfg.command} exited ({skill.proc.returncode})")
-                await anyio.sleep(0.2)
+                await anyio.sleep(self.poll_seconds)
 
     # ---- the connection ----------------------------------------------------------------
     async def _supervise(self, skill: McpSkill) -> None:
-        backoff = 1.0
+        backoff = self.backoff_seconds
         while True:
             skill.kick = anyio.Event()
             try:
@@ -379,7 +382,7 @@ class Supervisor:
                     self._register(skill, tools)
                     await cache_tools(self.store, skill.name, tools)
                     skill.client, skill.status, skill.error = client, "up", None
-                    backoff = 1.0
+                    backoff = self.backoff_seconds
                     skill.restarts = 0
                     skill.ups += 1
                     log.info("mcp server up", extra={"event": "mcp.up",
