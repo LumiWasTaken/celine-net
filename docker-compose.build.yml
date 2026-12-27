@@ -1,0 +1,38 @@
+# Build images locally instead of pulling prebuilt images from ghcr.io:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+x-agent-uid: &agent-uid "1000"
+
+services:
+  celine:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+  shellbox:
+    build:
+      context: .
+      dockerfile: shellbox/Dockerfile
+      args:
+        AGENT_UID: *agent-uid
+
+  browser:
+    build:
+      context: .
+      dockerfile: browser/Dockerfile
+      args:
+        AGENT_UID: *agent-uid
+
+  shellbox-manager:
+    build:
+      context: .
+      dockerfile: shellbox-manager/Dockerfile
+
+  discord-link:
+    build:
+      context: .
+      dockerfile: connectors/discord/Dockerfile
+
+  wa-link:
+    build:
+      context: .
+      dockerfile: wa-link/Dockerfile

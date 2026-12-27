@@ -1,6 +1,9 @@
 # celine-net as a service. docs/DEPLOY.md explains every part.
 #
-#   docker compose up -d      builds the images, or pulls them from CELINE_IMAGES
+#   docker compose up -d      pulls the prebuilt images from ghcr.io and starts the app
+#
+# To build from source instead of pulling:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 #
 # No keys to type: the app makes the stack's own keys into the volume at its start
 # (app/keys/, server/celine/keys.py), and every other service waits until it is healthy.
@@ -39,10 +42,7 @@ x-logging: &logging
 
 services:
   celine:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: ${CELINE_IMAGES:-celine}/celine-app:${CELINE_TAG:-latest}
+    image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-app:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging
     ports:
@@ -87,12 +87,7 @@ services:
   # out of its reach; the internet and the LAN stay open to it.
   shellbox:
     profiles: [shellbox]
-    build:
-      context: .
-      dockerfile: shellbox/Dockerfile
-      args:
-        AGENT_UID: *agent-uid
-    image: ${CELINE_IMAGES:-celine}/celine-shellbox:${CELINE_TAG:-latest}
+    image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-shellbox:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -157,12 +152,7 @@ services:
   # does; the internet and the LAN stay open to it.
   browser:
     profiles: [browser]
-    build:
-      context: .
-      dockerfile: browser/Dockerfile
-      args:
-        AGENT_UID: *agent-uid
-    image: ${CELINE_IMAGES:-celine}/celine-browser:${CELINE_TAG:-latest}
+    image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-browser:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -208,10 +198,7 @@ services:
   # has no network and runs nothing else.
   shellbox-manager:
     profiles: [shellbox]
-    build:
-      context: .
-      dockerfile: shellbox-manager/Dockerfile
-    image: ${CELINE_IMAGES:-celine}/celine-shellbox-manager:${CELINE_TAG:-latest}
+    image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-shellbox-manager:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging
     network_mode: none
@@ -231,10 +218,7 @@ services:
   # The Discord connector: owns the account. Logged in from the app (Settings, Discord).
   discord-link:
     profiles: [discord]
-    build:
-      context: .
-      dockerfile: connectors/discord/Dockerfile
-    image: ${CELINE_IMAGES:-celine}/celine-discord-link:${CELINE_TAG:-latest}
+    image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-discord-link:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging
     depends_on:
@@ -262,10 +246,7 @@ services:
   # WhatsApp). Only one process may use a device, so never run a second copy on it.
   wa-link:
     profiles: [whatsapp]
-    build:
-      context: .
-      dockerfile: wa-link/Dockerfile
-    image: ${CELINE_IMAGES:-celine}/celine-wa-link:${CELINE_TAG:-latest}
+    image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-wa-link:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging
     depends_on:
