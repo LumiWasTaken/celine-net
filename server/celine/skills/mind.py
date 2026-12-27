@@ -475,6 +475,17 @@ def parse_appraisal(text: str | None) -> dict | None:
             "why": str(got.get("why") or "")}
 
 
+async def _mind_enabled(app, cid: str) -> bool:
+    """Whether any tool of `mind` is on in `cid` (per-chat overrides and Settings)."""
+    from .gating import is_enabled, overrides_for
+    reg = getattr(app, "registry", None)
+    mine = (reg.by_skill().get("mind") if reg is not None else None) or []
+    if not mine or getattr(app, "cfg", None) is None:
+        return True
+    overrides = await overrides_for(app.store, cid)
+    return any(is_enabled(s, overrides, app.cfg) for s in mine)
+
+
 async def appraise(app, cid: str, tid: str, backend=None) -> dict | None:
     """One call on the `small` role (background, thinking off, 30 s) after a finished
     chat turn of its own, as a work item (work.py, `appraisal`); the mood row it gives.
@@ -484,6 +495,8 @@ async def appraise(app, cid: str, tid: str, backend=None) -> dict | None:
     from ..settings.thinking import OFF
     from ..turns.compact import complete
     store, cfg = app.store, app.cfg
+    if not await _mind_enabled(app, cid):
+        return None
     f = await store.read(lambda c: _turn_facts(c, cid, tid))
     if f is None:
         return None
@@ -516,7 +529,7 @@ async def appraise(app, cid: str, tid: str, backend=None) -> dict | None:
 
 async def _ended(app, cid: str, turn_id: str | None) -> None:
     """A chat turn of its own ended: its appraisal goes to the work queue."""
-    if turn_id is None or await app.store.read(
+    if turn_id is None or not await _mind_enabled(app, cid) or await app.store.read(
             lambda c: _turn_facts(c, cid, turn_id)) is None:
         return
     pool = app.dispatcher.work

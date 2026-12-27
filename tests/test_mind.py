@@ -97,6 +97,26 @@ async def test_no_block_with_automatic_context_off(store):
     assert await reg.message_context(ctx, {"id": "m1", "role": "user", "content": "hi"}) is None
 
 
+async def test_mind_switched_off_here_skips_block_and_appraisal(store):
+    from celine.backends.llm import LLM
+    from celine.skills.gating import set_override
+    cfg = load()
+    skill = mind.Mind(cfg)
+    reg = Registry(cfg)
+    reg.add(skill)
+    app = SimpleNamespace(store=store, cfg=cfg, llm=LLM(cfg), registry=reg)
+    skill.app = app
+    cid = await conversations.create(store)
+    await set_override(store, cid, "mind", False, 1)
+    await mind.feel(store, "happy", 0.8, "a good morning", "agent")
+    await _chat_turn(store, cid)
+    ctx = ToolContext(cid, "t1", "", store, cfg, None)  # type: ignore[arg-type]
+    assert await reg.message_context(ctx, {"id": "u1", "role": "user", "content": "hi"}) is None
+    answer = FakeBackend([TextDelta('{"emotion": "sad", "strength": 1}'), Done(reason="stop")])
+    assert await mind.appraise(app, cid, "t1", backend=answer) is None
+    assert answer.calls == []
+
+
 async def test_the_gap_line_shows_after_an_hour(store):
     cfg = load()
     skill, _ = await _agent(store, cfg)

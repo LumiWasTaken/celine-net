@@ -548,14 +548,23 @@ class Registry:
 
     async def message_context(self, ctx: ToolContext, message: dict
                               ) -> tuple[str, dict] | None:
-        """What skills add to the end of one user message, asked once when it is first
-        sent (turns/message_context.py). Each skill's `message_context(ctx, message)`
-        returns (text, report) or None; a report with no text is kept too. -> the texts a
-        blank line apart and the reports by skill, or None when no skill adds anything."""
+        """What skills add to one user message, asked once when it is first
+        sent (turns/message_context.py). A skill with every tool switched off here or
+        in Settings adds nothing. Each skill's `message_context(ctx, message)` returns
+        (text, report) or None; a report with no text is kept too. -> the texts a blank
+        line apart and the reports by skill, or None when no skill adds anything."""
+        from .gating import is_enabled, overrides_for
+        overrides = await overrides_for(ctx.store, ctx.conversation_id) \
+            if ctx.store is not None else {}
+        by_skill = self.by_skill()
         texts, report = [], {}
         for skill in self.skills.values():
             hook = getattr(skill, "message_context", None)
             if hook is None:
+                continue
+            mine = by_skill.get(skill.name) or []
+            if mine and self.cfg is not None and not any(
+                    is_enabled(s, overrides, self.cfg) for s in mine):
                 continue
             try:
                 got = await hook(ctx, message)
