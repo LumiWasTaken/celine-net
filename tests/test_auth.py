@@ -7,7 +7,6 @@ import logging
 import os
 import re
 import stat
-import subprocess
 import sys
 from pathlib import Path
 
@@ -454,13 +453,16 @@ def test_a_trusted_proxy_is_one_private_address_or_network():
             {**on, "trusted_proxies": bad}, "0.0.0.0", 8766, False)
 
 
-def test_a_missing_config_is_a_one_line_refusal(tmp_path):
-    env = {**os.environ, "CELINE_CONFIG_DIR": str(tmp_path)}
+def test_a_missing_config_is_a_one_line_refusal(tmp_path, monkeypatch, capsys):
+    from celine import config as config_mod
+    from celine.__main__ import main
+    monkeypatch.setattr(config_mod, "CONFIG_DIR", tmp_path)
     for args in ([], ["doctor"]):
-        r = subprocess.run([sys.executable, "-m", "celine", *args], env=env,
-                           capture_output=True, text=True, timeout=60,
-                           cwd=Path(__file__).resolve().parents[1])
-        assert r.returncode == 2 and r.stderr.startswith("celine: no config/celine.toml")
+        monkeypatch.setattr(sys, "argv", ["celine", *args])
+        with pytest.raises(SystemExit) as e:
+            main()
+        assert e.value.code == 2
+        assert capsys.readouterr().err.startswith("celine: no config/celine.toml")
 
 
 def test_wrong_pins_from_many_addresses_pause_pin_login_for_everyone_not_the_password(app):

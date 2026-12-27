@@ -40,7 +40,8 @@ jobs:
       # shellboxd reads other processes' syscalls, as it does in the box (SYS_PTRACE)
       - run: sudo sysctl -w kernel.yama.ptrace_scope=0
       - run: uv run pytest
-      - run: uv run pytest -n0
+      - if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: uv run pytest -n0
   web:
     runs-on: ubuntu-latest
     defaults:

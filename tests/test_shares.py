@@ -49,7 +49,11 @@ class Store(SyncStore):
 
 
 def serve_in_thread(server) -> None:
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    args = (0.01,) if isinstance(server, ThreadingHTTPServer) else ()
+    threading.Thread(target=server.serve_forever, args=args, daemon=True).start()
+
+
+pytestmark = pytest.mark.slow
 
 
 @pytest.fixture

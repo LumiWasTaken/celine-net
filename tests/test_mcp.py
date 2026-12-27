@@ -18,7 +18,7 @@ from celine.skills import Registry, ToolContext
 
 from chat_fixtures import until
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.slow]
 
 SERVER = Path(__file__).with_name("mcp_echo_server.py")
 

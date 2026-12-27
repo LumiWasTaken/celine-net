@@ -13,6 +13,7 @@ from importlinter import cli          # importing it configures import-linter
 
 ROOT = Path(__file__).parent.parent
 CONTRACTS = ROOT / ".importlinter"
+pytestmark = pytest.mark.xdist_group("imports")
 
 
 @pytest.fixture(scope="session")

@@ -56,6 +56,7 @@ testpaths = ["tests", "connectors/discord/tests"]
 pythonpath = ["server", "connectors/discord", "."]
 addopts = "-q -n auto --dist worksteal -m 'not live and not shellbox and not browser'"
 markers = [
+    "slow: subprocess or daemon integration tests; skip locally with -m 'not slow'",
     "live: needs a real backend; opt in with -m live",
     "shellbox: needs docker and the local shellbox image; opt in with -m shellbox",
     "browser: needs docker and the local browser image; opt in with -m browser",

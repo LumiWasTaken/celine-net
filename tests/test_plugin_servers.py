@@ -30,7 +30,7 @@ from celine.skills.settings import Settings as SettingsSkill, _copies
 from chat_fixtures import until
 from settings_fixtures import client, make_app, scratch
 
-pytestmark = pytest.mark.anyio
+pytestmark = [pytest.mark.anyio, pytest.mark.slow]
 
 REMOTE = Path(__file__).parent.parent / "examples" / "plugins" / "remote"   # docs/plugins.md
 SERVER = Path(__file__).with_name("mcp_echo_server.py")

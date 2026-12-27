@@ -42,6 +42,7 @@ def reads_syscalls() -> bool:
 
 
 pytestmark = [
+    pytest.mark.slow,
     pytest.mark.skipif(shutil.which("tmux") is None or shutil.which("bash") is None,
                        reason="no tmux"),
     pytest.mark.skipif(not reads_syscalls(), reason="other processes' syscalls are not "

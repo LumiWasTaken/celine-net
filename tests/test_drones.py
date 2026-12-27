@@ -165,7 +165,7 @@ def fake():
     Fake.seen, Fake.config, Fake.busy, Fake.messages, Fake.diffs = [], {}, set(), {}, {}
     Fake.events, Fake.n = queue.Queue(), 0
     srv = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    threading.Thread(target=srv.serve_forever, args=(0.01,), daemon=True).start()
     yield f"http://127.0.0.1:{srv.server_address[1]}"
     for _ in range(8):
         Fake.events.put(None)

@@ -6,6 +6,7 @@ word or phrase inside one. The server: a `label` rule against its string constan
 can be a label (not a docstring, a dict key or a piece of an f-string). Matching ignores
 case."""
 import ast
+import functools
 import re
 from pathlib import Path
 
@@ -13,9 +14,11 @@ ROOT = Path(__file__).resolve().parents[1]
 QUOTED = re.compile(r"""(?<![\w$])(['"`])((?:(?!\1)[^\\\n]|\\.)*)\1""")
 JSX_TEXT = re.compile(r">([^<>{}\n]*[A-Za-z][^<>{}\n]*)<")
 COMMENT = re.compile(r"/\*.*?\*/|//[^\n]*", re.S)
+NOT_WORDS = re.compile(r"[/\\${}=]|^[A-Z0-9_]+$|^[A-Z][a-z]+[A-Z]")
 
 
-def rules() -> list[tuple[str, str, str]]:
+@functools.cache
+def rules() -> tuple[tuple[str, str, str, re.Pattern[str] | None], ...]:
     block = re.search(r"```words-banned\n(.*?)```", (ROOT / "docs/ui/words.md").read_text(), re.S)
     out = []
     for line in block.group(1).splitlines():
@@ -23,22 +26,24 @@ def rules() -> list[tuple[str, str, str]]:
         if line and not line.startswith("#"):
             kind, rest = line.split(" ", 1)
             banned, _, instead = rest.partition(" => ")
-            out.append((kind, banned.strip(), instead.strip()))
-    return out
+            b = banned.strip()
+            pat = re.compile(rf"(?<![\w-]){re.escape(b)}(?![\w-])", re.I) if kind == "word" else None
+            out.append((kind, b.lower(), instead.strip(), pat))
+    return tuple(out)
 
 
 def reads_as_words(s: str) -> bool:
     s = s.strip()
-    return bool(s) and s[0].isupper() and not re.search(r"[/\\${}=]|^[A-Z0-9_]+$|^[A-Z][a-z]+[A-Z]", s)
+    return bool(s) and s[0].isupper() and not NOT_WORDS.search(s)
 
 
 def broken(s: str, kinds: set[str]) -> list[str]:
     out = []
-    for kind, banned, instead in rules():
+    low = s.strip().rstrip(".").lower()
+    for kind, banned, instead, pat in rules():
         if kind not in kinds:
             continue
-        if kind == "label" and s.strip().rstrip(".").lower() == banned.lower() or kind == "word" and re.search(
-                rf"(?<![\w-]){re.escape(banned)}(?![\w-])", s, re.I):
+        if (kind == "label" and low == banned) or (pat is not None and pat.search(s)):
             out.append(f"{kind} {banned!r} in {s!r}: {instead}")
     return out
 
