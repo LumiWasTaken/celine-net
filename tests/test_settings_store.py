@@ -76,3 +76,20 @@ def test_nothing_identifying_goes_to_openrouter(tmp_path, monkeypatch):
     s.providers["or"]["models"]["anthropic/claude-x"]["zdr"] = True
     body = build(backend_config(s, "or/anthropic/claude-x")).request_body([], [])
     assert body["provider"]["zdr"] is True
+
+
+def test_model_names_allow_windows_paths_and_spaces(tmp_path):
+    from celine.settings.registry import validate_providers
+    model = r"C:\My Models\GGUFs\Gemma4-12B\gemma-4-12b-it-Q6_K.gguf"
+    data = {"local": {"kind": "openai", "label": "Local Llama",
+                      "base_url": "http://host.docker.internal:9931/v1",
+                      "models": {model: {"caps": ["chat"]}}}}
+    out = validate_providers(data)
+    assert model in out["local"]["models"]
+    files.write(tmp_path, "providers", out)
+    reloaded = tomllib.loads((tmp_path / "providers.toml").read_text())
+    assert reloaded == out
+    with pytest.raises(Invalid):
+        validate_providers({"local": {**data["local"], "models": {"   ": {"caps": ["chat"]}}}})
+    with pytest.raises(Invalid):
+        validate_providers({"local": {**data["local"], "models": {"bad\nname": {"caps": ["chat"]}}}})

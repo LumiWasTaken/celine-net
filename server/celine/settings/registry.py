@@ -31,7 +31,7 @@ from . import kinds as kinds_mod
 from .files import Invalid
 
 ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
-MODEL = re.compile(r"^[^\s\"'\\]{1,200}$")
+MODEL = re.compile(r"^[^\x00-\x1f\x7f]{1,512}$")
 TARGET = re.compile(r"^[A-Za-z0-9_-]+(__[A-Za-z0-9_.-]+)?$")
 # an OpenRouter provider slug: "deepinfra", "deepinfra/fp4"
 PROVIDER_SLUG = re.compile(r"^[a-z0-9._-]+(/[a-z0-9._-]+)?$")
@@ -343,8 +343,8 @@ def validate_provider(pid: str, p: Any, path: str = "") -> dict[str, Any]:
 
 def validate_model(kind: str, name: str, m: Any, path: str,
                    base_url: str) -> dict[str, Any]:
-    if not MODEL.match(str(name)):
-        raise Invalid(path, "A model name has no spaces or quotes.")
+    if not isinstance(name, str) or not name.strip() or not MODEL.match(name):
+        raise Invalid(path, "A model name cannot be empty or contain control characters.")
     if m is None:
         m = {}
     if not isinstance(m, dict):
@@ -354,8 +354,8 @@ def validate_model(kind: str, name: str, m: Any, path: str,
             raise Invalid(f"{path}.{k}", f"'{k}' is not a model setting.")
     out: dict[str, Any] = {}
     label = m.get("label", name)
-    if not isinstance(label, str) or len(label) > 120:
-        raise Invalid(f"{path}.label", "The name must be at most 120 characters.")
+    if not isinstance(label, str) or len(label) > 512:
+        raise Invalid(f"{path}.label", "The name must be at most 512 characters.")
     out["label"] = label or name
     caps = m.get("caps")
     if caps is None and kind == "comfyui":
@@ -421,7 +421,7 @@ def validate_model(kind: str, name: str, m: Any, path: str,
         if kind not in kinds_mod.LLAMA:
             raise Invalid(f"{path}.vision_twin", "A vision twin is a llama-swap, tabbyAPI "
                                                  "or llama-server option.")
-        if not isinstance(twin, str) or not MODEL.match(twin) or twin == name:
+        if not isinstance(twin, str) or not twin.strip() or not MODEL.match(twin) or twin == name:
             raise Invalid(f"{path}.vision_twin", "The vision twin is another model name on "
                                                  "the same server, such as my-model-vision.")
         out["vision_twin"] = twin
