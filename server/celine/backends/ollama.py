@@ -91,6 +91,7 @@ class OllamaBackend(OpenAIBackend):
                                        int(chunk.get("eval_count") or 0)),
                            raw=reply.message(chunk.get("done_reason") or "stop"))
                 return
+        raise BackendError(f"{self._where()} closed the stream before finishing the reply.")
 
 
 def _format(response_format: Any) -> Any:
@@ -131,12 +132,14 @@ def wire_messages(messages: list[dict]) -> list[dict]:
             calls = []
             for c in m["tool_calls"]:
                 fn = c.get("function") or {}
-                names[c.get("id") or ""] = fn.get("name") or ""
+                if cid := c.get("id"):
+                    names[cid] = fn.get("name") or ""
                 calls.append({"function": {"name": fn.get("name") or "",
                                            "arguments": _arguments(fn)}})
             msg["tool_calls"] = calls
         if role == "tool":
-            msg["tool_name"] = names.get(m.get("tool_call_id") or "", "")
+            tid = m.get("tool_call_id")
+            msg["tool_name"] = names.get(tid, "") if tid else ""
         out.append(msg)
     return out
 

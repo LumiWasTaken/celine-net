@@ -26,6 +26,7 @@ class Handle:
     stopped_by: str | None = None       # 'user' | 'turn' once stopped
     finishing: anyio.CancelScope | None = None   # its finish as a job, for a Stop
     finished: bool = False              # its row has its end
+    promoted: anyio.Event = field(default_factory=anyio.Event)
 
 
 STOPPED_BY = {"user": "{user} stopped it", "turn": "its reply was stopped"}
@@ -95,6 +96,7 @@ class Jobs:
         handle.done.set()
         owner = handle.owner
         if owner == "job":
+            await handle.promoted.wait()
             await self._finish(handle)   # in `handles` until its row has its end
             return
         self.handles.pop(handle.id, None)   # whoever owns it holds the handle itself

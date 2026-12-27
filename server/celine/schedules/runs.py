@@ -867,7 +867,8 @@ class Scheduler:
                     "SELECT * FROM runs WHERE id = ?", (rid,)).fetchone()))
                 await self._run_as(rid, r)
         finally:
-            self.current = self._clock = self._scope = None
+            if self.current == rid:
+                self.current = self._clock = self._scope = None
             self.wake()
 
     async def _run_as(self, rid: str, r: dict) -> None:

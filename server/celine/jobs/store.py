@@ -147,19 +147,19 @@ async def finish(store, job_id: str, call: dict, result, call_state: str,
 
     def fn(c: sqlite3.Connection) -> bool:
         ts = now()
+        job = c.execute(
+            "UPDATE jobs SET state=?, result=?, finished_at=?, "
+            "stopped_by=coalesce(?, stopped_by) WHERE id=? AND state='running' "
+            "RETURNING conversation_id, tool_name",
+            (job_state, result.content[:2000], ts, stopped_by, job_id)).fetchone()
+        if job is None:
+            return False                  # already finished, cancelled, or conversation gone
         shown = files.with_files(c, call["id"], result.display)
         display = json.dumps(shown) if shown else None
         row = c.execute(
             "UPDATE tool_calls SET state=?, display=?, "
             "finished_at=? WHERE id=? RETURNING result_message_id, display",
             (call_state, display, ts, call["id"])).fetchone()
-        job = c.execute(
-            "UPDATE jobs SET state=?, result=?, finished_at=?, "
-            "stopped_by=coalesce(?, stopped_by) WHERE id=? "
-            "RETURNING conversation_id, tool_name",
-            (job_state, result.content[:2000], ts, stopped_by, job_id)).fetchone()
-        if job is None:
-            return False                  # the conversation is gone
         cid = job["conversation_id"]
         said = turns.content(c, row["result_message_id"]) if row else None
         shown = json.loads(row["display"]) if row and row["display"] else None

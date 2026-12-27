@@ -106,15 +106,15 @@ def _documents(kb, q: str) -> dict:
 def _threads(c, q: str) -> dict:
     """The Intercom threads (its All list) with a message that holds every word, its
     newest such message first."""
-    _, exact, prefixes = match_expr(q)
-    words = normalize.tokens(q)
+    expr, exact, prefixes = match_expr(q)
     out = _empty()
-    if not words:
+    if not expr:
         return out
-    has = " AND ".join("instr(lower(text || ' ' || coalesce(subject, '')), ?) > 0" for _ in words)
-    # ponytail: a scan of the intercom table per query; an FTS table if it grows large
-    rows = c.execute(f"SELECT thread, subject, text, created_at FROM intercom WHERE {has} "
-                     "ORDER BY id DESC", words).fetchall()
+    rows = c.execute(
+        "SELECT i.thread, i.subject, i.text, i.created_at "
+        "FROM intercom_fts f JOIN intercom i ON i.id = f.rowid "
+        "WHERE intercom_fts MATCH ? ORDER BY i.id DESC LIMIT ?",
+        (expr, CAP)).fetchall()
     if not rows:
         return out
     listed = {t["thread"]: t for t in intercom.threads(c, None, reader="user")}

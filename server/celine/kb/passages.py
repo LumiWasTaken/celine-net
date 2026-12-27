@@ -547,19 +547,39 @@ def embed(path: Path, *, s: dict[str, Any], fp: tuple, label: str, pool: Any,
             conn.rollback()
             raise
         _embedded_text(conn)
-        rows = conn.execute("SELECT id, hash, chat_id, start_ts, header, text FROM passages "
-                            "WHERE embedded = 0 ORDER BY start_ts DESC, id DESC").fetchall()
-        total = len(rows)
+        total = conn.execute("SELECT COUNT(*) FROM passages WHERE embedded = 0").fetchone()[0]
         if not total:
             _finish(conn)
             return 0
         size = max(1, int(s.get("batch", 64)))
-        batches = [rows[i:i + size] for i in range(0, total, size)]
+        in_flight: dict[int, list[sqlite3.Row]] = {}
         done = 0
+
+        def stream_batches():
+            cursor: tuple[int, int] | None = None
+            idx = 0
+            while True:
+                if cursor is None:
+                    page = conn.execute(
+                        "SELECT id, hash, chat_id, start_ts, header, text FROM passages "
+                        "WHERE embedded = 0 ORDER BY start_ts DESC, id DESC LIMIT ?",
+                        (size,)).fetchall()
+                else:
+                    page = conn.execute(
+                        "SELECT id, hash, chat_id, start_ts, header, text FROM passages "
+                        "WHERE embedded = 0 AND (start_ts < ? OR (start_ts = ? AND id < ?)) "
+                        "ORDER BY start_ts DESC, id DESC LIMIT ?",
+                        (cursor[0], cursor[0], cursor[1], size)).fetchall()
+                if not page:
+                    break
+                cursor = (page[-1]["start_ts"], page[-1]["id"])
+                in_flight[idx] = page
+                idx += 1
+                yield [doc_text(r["header"], r["text"]) for r in page]
 
         def store(i: int, vecs: list[list[float]]) -> None:
             nonlocal done
-            batch = batches[i]
+            batch = in_flight.pop(i)
             if len(vecs) != len(batch):
                 raise SemanticError("the embedding server returned the wrong number of vectors")
             qs = [quantize(v, dims) for v in vecs]
@@ -582,8 +602,7 @@ def embed(path: Path, *, s: dict[str, Any], fp: tuple, label: str, pool: Any,
             done += len(batch)
             progress(done, total, "passages embedded")
 
-        pool.run([[doc_text(r["header"], r["text"]) for r in b] for b in batches],
-                 store, check)
+        pool.run(stream_batches(), store, check)
         _finish(conn)
         return done
     finally:

@@ -306,16 +306,14 @@ class Batches:
         what does not fit the preset fails the item with the sentence why."""
         if not item["prompt"].strip():
             raise ImageError("The prompt is empty.")
-        given = [k for k in presets_mod.SOURCES if raw.get(k)]
-        names = presets_mod.SOURCES[:len(given)]
-        for key, name in zip(given, names):
-            got = await self._source(str(raw[key]), cid, own)
+        given = [str(x).strip() for x in (raw.get("sources") or []) if str(x).strip()]
+        if len(given) > len(presets_mod.SOURCES):
+            raise ImageError(f"At most {len(presets_mod.SOURCES)} source images are supported.")
+        for val, name in zip(given, presets_mod.SOURCES):
+            got = await self._source(val, cid, own)
             item[name] = {k: got[k] for k in ("id", "sha256", "filename", "media_type")}
         source = item.get("source")
         warn = item.setdefault("warnings", []).append
-        if list(names) != given:
-            warn(f"The images were taken in order: {', '.join(given)} became "
-                 f"{', '.join(names)}.")
         task = "edit" if source else "generate"
         wants = ([item["model"]] if item.get("model") else []) + [
             r for r, _ in presets_mod.parse_loras(item.get("loras"))]
@@ -761,7 +759,7 @@ async def _free(comfy: server_mod.Comfy) -> None:
 
 # ---- its items, tidied ---------------------------------------------------------------
 
-ITEM_KEYS = ("prompt", *presets_mod.SOURCES, "preset", "negative", "width", "height", "seed",
+ITEM_KEYS = ("prompt", "sources", "preset", "negative", "width", "height", "seed",
              "model", "loras", "variant")
 
 
@@ -801,7 +799,12 @@ def tidy(raw: dict | str) -> tuple[dict, list[str]]:
         out["loras"] = [str(x) for x in v]
     elif v not in (None, "", [], {}):
         bad.append("loras is a list of LoRA ids.")
-    for k in ("prompt", "negative", *presets_mod.SOURCES, "preset", "model", "variant"):
+    sv = out.get("sources")
+    if isinstance(sv, list):
+        out["sources"] = [str(x) for x in sv if x not in (None, "")]
+    elif sv not in (None, "", [], {}):
+        bad.append("sources is a list of image ids.")
+    for k in ("prompt", "negative", "preset", "model", "variant"):
         if k in out and out[k] is not None and not isinstance(out[k], str):
             out[k] = str(out[k])
     if "variant" in out:

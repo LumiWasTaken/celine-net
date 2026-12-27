@@ -26,6 +26,7 @@ its `guides/<server>.md` is that skill's guide.
 from __future__ import annotations
 
 import base64
+import binascii
 import json
 import logging
 import mimetypes
@@ -259,6 +260,10 @@ def _hints(t: dict[str, Any]) -> Annotations:
     return Annotations.from_mcp(t.get("annotations"))
 
 
+class _Reconnect(Exception):
+    """Requested reconnect (does not count as a crash)."""
+
+
 class Supervisor:
     def __init__(self, cfg, store, registry, kbs=None, ping_seconds: float = 15.0,
                  backoff_seconds: float = 1.0, poll_seconds: float = 0.2):
@@ -372,7 +377,6 @@ class Supervisor:
     async def _supervise(self, skill: McpSkill) -> None:
         backoff = self.backoff_seconds
         while True:
-            skill.kick = anyio.Event()
             try:
                 await self._ensure_running(skill)
                 async with self._connect(skill.cfg) as client:
@@ -391,6 +395,17 @@ class Supervisor:
                     await self._watch(skill, client)
             except anyio.get_cancelled_exc_class():
                 raise
+            except _Reconnect:
+                skill.client = None
+                continue
+            except ValueError as e:
+                skill.client = None
+                skill.status = "dead"
+                skill.error = str(e)
+                log.warning("mcp server misconfigured", extra={"event": "mcp.misconfigured",
+                                                               "server": skill.name,
+                                                               "error": skill.error})
+                return
             except Exception as e:
                 # a server of ours that quit says so; anything else is the server at its
                 # address not answering (a connect error, a timeout, an ExceptionGroup)
@@ -410,11 +425,13 @@ class Supervisor:
                 log.warning("mcp server dead", extra={"event": "mcp.dead",
                                                       "server": skill.name})
                 await skill.kick.wait()
+                skill.kick = anyio.Event()
                 skill.status = "starting"
                 continue
             skill.status = "down"           # it failed: not reachable until it answers again
             with anyio.move_on_after(backoff):
                 await skill.kick.wait()
+                skill.kick = anyio.Event()
             backoff = min(backoff * 2, 30.0)
 
     async def _watch(self, skill: McpSkill, client: Client) -> None:
@@ -423,7 +440,8 @@ class Supervisor:
         while True:
             with anyio.move_on_after(self.ping_seconds):
                 await skill.kick.wait()
-                raise RuntimeError("reconnect requested")
+                skill.kick = anyio.Event()
+                raise _Reconnect()
             with anyio.fail_after(10):
                 listed = await client.list_tools()
             tools = _tools(listed)
@@ -495,10 +513,13 @@ class Supervisor:
         images = []
         limit = int(self.cfg.r("max_attachment_bytes"))
         for c in getattr(res, "content", None) or []:
-            got = _file(c, name)
+            got = _file(c, name, limit)
             if got is None:
                 continue
-            data, filename, media = got
+            data, filename, media, over = got
+            if over is not None:
+                text += f"\n{TooLarge(filename, over, limit).message} It was not kept."
+                continue
             if len(data) > limit:
                 text += f"\n{TooLarge(filename, len(data), limit).message} It was not kept."
                 continue
@@ -545,20 +566,41 @@ def result_text(res) -> str:
     return "\n".join(parts)
 
 
-def _file(c, tool: str) -> tuple[bytes, str, str | None] | None:
+def _b64_bytes(encoded: str, limit: int) -> tuple[bytes, int | None]:
+    est = (len(encoded) * 3) // 4
+    if est > limit + 3:
+        return b"", est
+    try:
+        return base64.b64decode(encoded), None
+    except (ValueError, binascii.Error):
+        return b"", None
+
+
+def _file(c, tool: str, limit: int = 100 * 1024 * 1024
+          ) -> tuple[bytes, str, str | None, int | None] | None:
     """A result part that carries a file: (its bytes, its file name, its media type or
-    None to guess it); None for any other part."""
+    None to guess it, estimated size if over limit); None for any other part."""
     kind = getattr(c, "type", "")
     if kind in ("image", "audio"):
-        return (base64.b64decode(c.data),
-                tool + (mimetypes.guess_extension(c.mime_type) or ""), c.mime_type)
+        filename = tool + (mimetypes.guess_extension(c.mime_type) or "")
+        data, over = _b64_bytes(c.data or "", limit)
+        if not data and over is None:
+            return None
+        return data, filename, c.mime_type, over
     if kind != "resource":
         return None
     r = c.resource
-    blob = getattr(r, "blob", None)
-    data = base64.b64decode(blob) if blob is not None else r.text.encode()
     filename = unquote(urlsplit(str(r.uri)).path.rsplit("/", 1)[-1]) or tool
-    return data, filename, r.mime_type
+    blob = getattr(r, "blob", None)
+    if blob is not None:
+        data, over = _b64_bytes(blob, limit)
+        if not data and over is None:
+            return None
+        return data, filename, r.mime_type, over
+    raw_text = getattr(r, "text", None)
+    if raw_text is None:
+        return None
+    return raw_text.encode(), filename, r.mime_type, None
 
 
 # ---- a connector's results as archive lines ------------------------------------------------

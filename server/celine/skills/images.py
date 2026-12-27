@@ -29,15 +29,9 @@ def short(aid: str) -> str:
 
 class Item(TypedDict, total=False):
     prompt: Required[Annotated[str, "What to draw, written for the preset (the guide "
-                                    "shows how). With source: what to change."]]
-    source: Annotated[str, "An image to edit: its short id, like f5ef648c, from a "
-                           "result or list_images, or portrait:<name> for someone's "
-                           "portrait. Empty: a new image."]
-    source2: Annotated[str, "A second image for the edit, as source: another person, "
-                            "an outfit, a place. Only a preset that takes several images "
-                            "uses it (the guide says which)."]
-    source3: Annotated[str, "A third image, as source2."]
-    source4: Annotated[str, "A fourth image, as source2."]
+                                    "shows how). With sources: what to change."]]
+    sources: Annotated[list[str], "Up to 4 images to edit, in order (short ids like "
+                                  "f5ef648c, or portrait:<name>). Empty: a new image."]
     preset: Annotated[str, "A preset id. Left out: the first preset for a new image or an "
                            "edit, or the one a model or LoRA you give belongs to."]
     negative: Annotated[str, "What to keep out of the image. Only a preset that reads "
@@ -227,20 +221,9 @@ class ImageGenerator:
                               "writes, as long as its time allows. Default false: the "
                               "call returns at once."] = False,
     ) -> ToolResult:
-        """Make images with ComfyUI: new ones from a prompt, or edits of an image (an
-        item with `source`). Load the guide first: it has each preset's prompt rules.
-        The call returns at once with the batch id and one slot per image. The images
-        are made one after the other and appear in this conversation as each is done;
-        {{username}} sees them there. You do not see them, and nothing reports back
-        by itself: image_generator__read shows the batch. image_generator__stop stops a batch.
-        Your prompt reaches the model as you wrote it, a LoRA's trigger word in front.
-        An item that does not fit its preset (an unknown variant, a size past the
-        limits, a LoRA id that is none) fails with the reason in its line. Which preset
-        fits which look, and how each takes a prompt, is in the guide. The size is
-        width and height. Draw only what was asked for: no props or story nobody named.
-
-        Example: items=[{"prompt": "..."}], count=2. Returns: the batch id and each
-        slot (its image's short id once made)."""
+        """Make images with ComfyUI: new ones from a prompt, or edits of images (`sources`).
+        Load the guide first for preset prompt rules. Returns the batch id and slots immediately;
+        use image_generator__read to inspect progress or image_generator__stop to cancel."""
         from .places import place_of
         chat = await ctx.store.read(lambda c: place_of(c, ctx.conversation_id)) == "chat"
         return await batch_generate(self.app, ctx, "images", items, count, wait,

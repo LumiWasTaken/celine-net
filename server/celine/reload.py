@@ -15,7 +15,7 @@ from .core.event_types import SETTINGS_CHANGED
 
 log = logging.getLogger("celine.config")
 
-RESTART_ONLY = ("mcp", "server", "data_dir")
+RESTART_ONLY = ("mcp", "server", "data_dir", "tool_words", "tool_places")
 WAIT_MS = 500           # a burst of file events within this is one reload
 CLI_SERVER: dict = {}    # --port and friends, so a reload does not read them as a change
 
@@ -34,10 +34,11 @@ async def watch(app) -> None:
 async def file_changed(app) -> None:
     """A save in Settings was applied already; its file landing here changes nothing. A
     hand edit is applied like one made in the app: the runners follow the features."""
-    if apply(app, only_if_changed=True):
-        from .settings import views
-        await views.apply_runners(app)
-        app.store.emit_global({"type": SETTINGS_CHANGED, "what": ["files"]})
+    from .settings import views, write
+    async with write.lock():
+        if apply(app, only_if_changed=True):
+            await views.apply_runners(app)
+            app.store.emit_global({"type": SETTINGS_CHANGED, "what": ["files"]})
 
 
 def _fresh():

@@ -287,7 +287,10 @@ async def fold(backend, system: str, previous: str, lines: list[str], *, window:
     error is raised (complete)."""
     budget = max(2000, int(window * input_share) - tokens.estimate(system) - cap * 2)
     out = (previous or "").strip()
-    for piece in chunks(lines, budget) or [""]:
+    pieces = chunks(lines, budget)
+    if not pieces:
+        return out or None
+    for piece in pieces:
         body = (f"{heads[0]}:\n{out}\n\n" if out else "") + f"{heads[1]}:\n{piece}"
         text = await complete(backend, [{"role": "system", "content": system},
                                         {"role": "user", "content": body}], limit,
@@ -295,6 +298,8 @@ async def fold(backend, system: str, previous: str, lines: list[str], *, window:
         text = THINK.sub("", text or "").strip()
         if not text:
             return None
+        if tokens.estimate(text) > cap:
+            text, _, _ = tokens.cut_to(text, cap, "prose")
         out = text
     return out
 

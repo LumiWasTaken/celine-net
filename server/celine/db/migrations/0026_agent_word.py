@@ -104,6 +104,8 @@ def _log(conn, db_path: Path) -> None:
                          "WHERE data LIKE '%\"home\": \"her\"%'")
         conn.execute("COMMIT")
     finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         conn.execute("DETACH DATABASE old_log")
 
 

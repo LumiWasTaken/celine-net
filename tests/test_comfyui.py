@@ -360,7 +360,7 @@ async def test_an_edit_starts_from_the_agents_images_never_from_yours_elsewhere(
     # an image you sent in another conversation is not its own to hand over here
     up = await attachments.add(store, "f" * 64, 10, "image/png", "you.png", "image")
     await user_says(store, other, "mine", attachment_ids=[up["id"]])
-    r = await skill.generate(ctx, items=[{"prompt": "make it night", "source": up["id"]}])
+    r = await skill.generate(ctx, items=[{"prompt": "make it night", "sources": [up["id"]]}])
     assert r.is_error and "that you may use" in r.content and app.fake.graphs == []
 
     # its own image from any conversation is fine; it belongs to the call that made it
@@ -371,7 +371,7 @@ async def test_an_edit_starts_from_the_agents_images_never_from_yours_elsewhere(
     img = b["items"][0]["attachment"]
     assert img["id"] in [r["id"] for r in await attachments.images(store, other)]
     r = await skill.generate(ctx, items=[{"prompt": "make it night",
-                                          "source": img["id"][:8]}])
+                                          "sources": [img["id"][:8]]}])
     item = (await batches_mod.list_batches(store, "images", conversation=here))[0]["items"][0]
     assert not r.is_error and item["source"]["id"] == img["id"]
     assert item["preset"] == "krea2-identity-edit", "a source makes it an edit"
@@ -396,8 +396,8 @@ async def test_an_edit_of_three_images_finds_the_preset_that_takes_them(app, sto
     await user_says(store, cid, "these", attachment_ids=ids)
     ctx, _ = await _call(store, cid, "c1")
     prompt = "Dress the woman in image 1 in the coat from image 2, on the bridge in image 3."
-    r = await skill.generate(ctx, items=[{"prompt": prompt, "source": ids[0][:8],
-                                          "source2": ids[1][:8], "source4": ids[2][:8]}],
+    r = await skill.generate(ctx, items=[{"prompt": prompt,
+                                          "sources": [ids[0][:8], ids[1][:8], ids[2][:8]]}],
                              wait=True)
     [item] = (await batches_mod.list_batches(store, "images", conversation=cid))[0]["items"]
     assert not r.is_error and item["state"] == "done"
@@ -405,7 +405,6 @@ async def test_an_edit_of_three_images_finds_the_preset_that_takes_them(app, sto
     assert [item[k]["id"] for k in ("source", "source2", "source3")] == ids
     assert "source4" not in item
     assert (item["width"], item["height"]) == (832, 1248), "the first image's shape"
-    assert "source, source2, source4 became source, source2, source3" in r.content
     assert f"Edited from {ids[0][:8]}, {ids[1][:8]} and {ids[2][:8]}." in r.content
     assert app.fake.count("comfy POST /upload/image") == 3
     graph = app.fake.graphs[-1]
@@ -416,7 +415,7 @@ async def test_an_edit_of_three_images_finds_the_preset_that_takes_them(app, sto
         "celine-src.png"
 
     r = await skill.generate(ctx, items=[{"prompt": "x", "preset": "krea2-identity-edit",
-                                          "source": ids[0][:8], "source2": ids[1][:8]}])
+                                          "sources": [ids[0][:8], ids[1][:8]]}])
     assert r.is_error and "Krea 2 identity edit takes 1 source image. 2 images: " \
         "moss-image-edit or qwen2.1-image-edit." in r.content
 

@@ -231,8 +231,10 @@ class Consumer:
                 out.skipped += 1
                 log.info("feed record skipped", extra={"event": "feed.skipped",
                                                        "kb": self.kb.id, "error": str(e)})
-                if isinstance(raw, dict) and isinstance(raw.get("seq"), int):
-                    out.seq = max(out.seq, raw["seq"])
+                bad_seq = raw.get("seq") if isinstance(raw, dict) else None
+                if isinstance(bad_seq, int) and not isinstance(bad_seq, bool) \
+                        and out.seq < bad_seq <= out.seq + BATCH:
+                    out.seq = bad_seq
                 continue
             if r["seq"] <= start:
                 continue

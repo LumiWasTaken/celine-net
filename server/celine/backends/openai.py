@@ -92,12 +92,14 @@ class OpenAIBackend:
     async def _parse(self, res: httpx.Response):
         usage: Usage | None = None
         finish = "stop"
+        saw_terminal = False
         reply = RawReply()
         ids: dict[str, int] = {}        # a call's id -> its index (_call_index)
         opened: list[int] = []          # the index of the call the last delta added to
         async for payload in _sse_data(res):
             reply.last(payload)
             if payload == "[DONE]":
+                saw_terminal = True
                 break
             chunk = read_chunk(self.cfg.label, payload)
             reply.top(chunk)
@@ -127,12 +129,16 @@ class OpenAIBackend:
                     if tc.get("id"):
                         ids.setdefault(tc["id"], index)
                     opened[:] = [index]
-                    reply.call(index, tc.get("id"), fn.get("name"), fn.get("arguments"))
+                    raw_args = fn.get("arguments")
+                    arg_str = raw_args if isinstance(raw_args, str) else (
+                        json.dumps(raw_args, ensure_ascii=False)
+                        if raw_args is not None else "")
+                    reply.call(index, tc.get("id"), fn.get("name"), arg_str)
                     yield ToolCallDelta(
                         index=index,
                         id=tc.get("id"),
                         name=fn.get("name"),
-                        arguments=fn.get("arguments") or "",
+                        arguments=arg_str,
                     )
                 # llama-server streams the logprobs a request asked for per chunk
                 # (guard/judge.p_letter reads them from Done.raw)
@@ -140,6 +146,9 @@ class OpenAIBackend:
                     reply.logprobs.extend(lp)
                 if fr := choice.get("finish_reason"):
                     finish = fr
+                    saw_terminal = True
+        if not saw_terminal:
+            raise BackendError(f"{self._where()} closed the stream before finishing the reply.")
         yield Done(reason=finish, usage=usage,  # type: ignore[arg-type]
                    raw=reply.message(finish))
 
@@ -183,8 +192,9 @@ def wire_messages(messages: list[dict]) -> list[dict]:
         if isinstance(m.get("content"), list):
             msg["content"] = plain_parts(m["content"])
         for c in m.get("tool_calls") or []:
-            names[c.get("id") or ""] = (c.get("function") or {}).get("name") or ""
-        if m.get("role") == "tool" and (name := names.get(m.get("tool_call_id") or "")):
+            if cid := c.get("id"):
+                names[cid] = (c.get("function") or {}).get("name") or ""
+        if m.get("role") == "tool" and (tid := m.get("tool_call_id")) and (name := names.get(tid)):
             msg["name"] = name
         out.append(msg)
     return out
@@ -221,7 +231,7 @@ class RawReply:
         if isinstance(arguments, str):
             slot["function"]["arguments"] += arguments
         elif arguments is not None:
-            slot["function"]["arguments"] = arguments
+            slot["function"]["arguments"] = json.dumps(arguments, ensure_ascii=False)
 
     def message(self, finish: str) -> dict:
         return cap({**self.fields,

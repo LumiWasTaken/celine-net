@@ -164,23 +164,44 @@ class HeldClock:
         return None if self._held else self.deadline - self.now()
 
 
+_PAUSED_CLOCKS: dict[int, list] = {}
+
+
 @contextlib.contextmanager
 def paused(clock, run: HeldClock | None = None):
     """Time spent waiting for a model is not its work: while inside, `clock` (a turn's)
     and the running tools' limits do not run, and they end that much later after; a
-    run's clock (`run`) is held for the time (HeldClock)."""
-    clocks = [c for c in (clock, *TOOL_CLOCKS.get()) if c is not None]
-    t0, was = time.monotonic(), [c.deadline for c in clocks]
+    run's clock (`run`) is held for the time (HeldClock). Refcounted per scope so
+    overlapping waits restore the real deadline instead of math.inf."""
+    seen: set[int] = set()
+    clocks = []
+    for c in (clock, *TOOL_CLOCKS.get()):
+        if c is not None and id(c) not in seen:
+            seen.add(id(c))
+            clocks.append(c)
+    t0 = time.monotonic()
     for c in clocks:
-        c.deadline = math.inf
+        cid = id(c)
+        entry = _PAUSED_CLOCKS.get(cid)
+        if entry is None:
+            _PAUSED_CLOCKS[cid] = [1, c.deadline, t0]
+            c.deadline = math.inf
+        else:
+            entry[0] += 1
     if run is not None:
         run.hold()
     try:
         yield
     finally:
-        spent = time.monotonic() - t0
-        for c, d in zip(clocks, was):
-            c.deadline = d + spent
+        now_t = time.monotonic()
+        for c in clocks:
+            cid = id(c)
+            entry = _PAUSED_CLOCKS.get(cid)
+            if entry is not None:
+                entry[0] -= 1
+                if entry[0] <= 0:
+                    _PAUSED_CLOCKS.pop(cid, None)
+                    c.deadline = entry[1] + (now_t - entry[2])
         if run is not None:
             run.release()
 

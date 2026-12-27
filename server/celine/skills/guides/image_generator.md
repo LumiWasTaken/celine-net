@@ -4,7 +4,7 @@ description: Makes new images from a text prompt, and edits images, with ComfyUI
   batches. Load it before the first image. It has the prompt rules of each preset.
 ---
 `image_generator__generate` makes a batch: a list of items, each one image. An item
-with a `prompt` makes a new image; an item with `source` too edits that image, and the
+with a `prompt` makes a new image; an item with `sources` too edits those images, and the
 prompt says what changes. `count` makes that many images of each item, each with its
 own seed. The call returns at once with the batch id and one slot per image. The images
 are made one after the other, and each appears in this conversation when it is done,
@@ -52,8 +52,8 @@ Someone with a portrait:
 - A picture of someone with a portrait: edit from source portrait:<id>, with the edit
   preset that keeps a person's likeness in the look asked for (photo or anime). Say what
   changes: place, pose, clothes.
-- Two people with portraits: an edit preset that takes two images or more, one in
-  `source`, the other in `source2`.
+- Two people with portraits: an edit preset that takes two images or more, passed in
+  `sources` in order.
 - Styles and extras: list_presets(kind="lora") first and add a LoRA the preset names.
 - Never two character LoRAs in one picture.
 
@@ -78,7 +78,7 @@ past the limits, a model or LoRA id that is none (the line names close ones), to
 LoRAs, a field that is none. A line's "Note: ..." says what was left unused.
 
 Which editor: each edit preset says what it is good at and how many images it takes
-(`source` to `source4`); with several, name each image by its number in the prompt.
+in `sources` (up to 4); with several, name each image by its number in the prompt.
 
 Plain words in every prompt: no slang or acronyms,
 the models do not know them. Describe what is seen; names of known characters, series

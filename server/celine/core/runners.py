@@ -56,24 +56,29 @@ class Runner:
             self.done.set()
 
     async def stop(self) -> None:
-        if not self.running:
+        scope, done = self.scope, self.done
+        if scope is None or done is None:
             return
-        self.scope.cancel()
-        await self.done.wait()
+        scope.cancel()
+        await done.wait()
 
 
 class Runners(dict[str, Runner]):
     async def apply(self, on: dict[str, bool], changed: set[str] = frozenset()) -> None:
         """`on`: every feature's switch (features.effective); `changed`: the services
         whose address changed, started again when on."""
-        for fid, r in self.items():
-            if not any(on.get(f, True) for f in r.features or (fid,)):
-                was = r.running
-                await r.stop()
-                if was and r.on_stop is not None:
-                    await r.on_stop()
-            elif fid in changed:
-                await r.stop()
-                await r.start()
-            else:
-                await r.start()
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            lock = self._lock = anyio.Lock()
+        async with lock:
+            for fid, r in self.items():
+                if not any(on.get(f, True) for f in r.features or (fid,)):
+                    was = r.running
+                    await r.stop()
+                    if was and r.on_stop is not None:
+                        await r.on_stop()
+                elif fid in changed:
+                    await r.stop()
+                    await r.start()
+                else:
+                    await r.start()

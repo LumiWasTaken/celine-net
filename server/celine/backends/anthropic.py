@@ -62,7 +62,11 @@ class AnthropicBackend(OpenAIBackend):
         body: dict[str, Any] = {"model": model or self.model, "messages": wire,
                                 "stream": True, **fields}
         if "thinking" in body and isinstance(body["thinking"], dict):
-            body["thinking"].setdefault("block_binding", {})["prefix_mismatch_behavior"] = "drop_block"
+            thinking = dict(body["thinking"])
+            bb = dict(thinking.get("block_binding") or {})
+            bb["prefix_mismatch_behavior"] = "drop_block"
+            thinking["block_binding"] = bb
+            body["thinking"] = thinking
         elif any(b.get("type") in ("thinking", "redacted_thinking")
                  for m in wire for b in m.get("content", [])):
             body["thinking"] = {"type": "adaptive",

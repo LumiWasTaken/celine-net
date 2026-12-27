@@ -26,7 +26,7 @@ import math
 import struct
 import threading
 from dataclasses import dataclass
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Iterable, Sequence
 
 import httpx
 
@@ -224,7 +224,7 @@ class Pool:
         self._s = s
         self.workers = max(1, int(s.get("workers", 4)))
 
-    def run(self, batches: list[list[str]],
+    def run(self, batches: Iterable[list[str]],
             on_batch: Callable[[int, list[list[float]]], None],
             check: Callable[[], None]) -> None:
         """Embed every batch; `on_batch(index, vectors)` runs in the caller's thread,

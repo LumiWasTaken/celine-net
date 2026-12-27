@@ -615,7 +615,10 @@ async def _run_call(turn, call, spec, args, store, cfg, token, jobs):
         return ("error" if out.is_error else "ok"), out, None
 
     handle.owner = "job"
-    job_id = await jobs.promote(handle)
+    try:
+        job_id = await jobs.promote(handle)
+    finally:
+        handle.promoted.set()
     display = {"job_id": job_id, "tool": name, **(spec.detached_display or {})}
     placeholder = spec.detached or ("running in the background as job {job}. "
                                     "You'll get the result when it finishes.")

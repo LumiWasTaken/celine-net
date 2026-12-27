@@ -218,6 +218,8 @@ def _attached(conn, path: Path, rw: Rewriter, skip: set[str]) -> None:
         _other(conn, rw, "other", skip)
         conn.execute("COMMIT")
     finally:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
         conn.execute("DETACH DATABASE other")
 
 

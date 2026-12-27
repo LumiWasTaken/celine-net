@@ -32,7 +32,7 @@ log = logging.getLogger("celine.skills")
 
 SEP = "__"          # skill__tool. Double, so split("__", 1) round-trips.
 META = "skills"     # the skill that shows the guides: skills__read_guide
-LINE_MAX = 200      # characters of a tool's line in its name entry (ToolSpec.as_name)
+LINE_MAX = 100      # characters of a tool's line in its name entry (ToolSpec.as_name)
 
 
 @dataclass

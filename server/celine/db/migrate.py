@@ -76,8 +76,9 @@ def schema_version(conn: sqlite3.Connection) -> int:
 @contextlib.contextmanager
 def read_only(path: Path):
     """A read-only connection to a database file, closed after."""
-    conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
     try:
+        conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
         yield conn
     finally:
         conn.close()
@@ -94,9 +95,36 @@ def notebook_db(db_path: Path) -> Path:
     return db_path.parent / "notebook" / ".index.db"
 
 
+def _has_pending(path: Path, migrations_dir: Path | None = None) -> tuple[bool, int]:
+    migrations = _migrations(migrations_dir)
+    latest = migrations[-1][0] if migrations else 0
+    if not path.is_file():
+        return False, latest
+    with read_only(path) as conn:
+        current = _version(conn, path.name)
+    return 0 < current < latest, latest
+
+
 def migrate_all(db_path: Path) -> int:
     """celine.db, log.db beside it and the notebook's index, each its own chain. ->
-    celine.db's version."""
+    celine.db's version. Backs up all existing DBs up front whenever any chain has pending
+    migrations so cross-DB .py migrations never leave sibling DBs unprotected."""
+    targets = [
+        (log_path(db_path), LOG_MIGRATIONS),
+        (notebook_db(db_path), NOTEBOOK_MIGRATIONS),
+        (db_path, None),
+    ]
+    states = [_has_pending(p, d) for p, d in targets]
+    if any(has for has, _ in states):
+        for (p, _), (_, latest) in zip(targets, states):
+            if p.is_file():
+                conn = sqlite3.connect(p, isolation_level=None)
+                try:
+                    conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
+                    if _version(conn, p.name) > 0:
+                        _copy(conn, p, latest)
+                finally:
+                    conn.close()
     migrate(log_path(db_path), LOG_MIGRATIONS)
     migrate(notebook_db(db_path), NOTEBOOK_MIGRATIONS)
     return migrate(db_path)

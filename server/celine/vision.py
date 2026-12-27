@@ -21,9 +21,9 @@ import io
 import re
 from dataclasses import dataclass
 
-from PIL import Image
+from PIL import Image, ImageOps
 
-from . import prompts
+from . import attachments, prompts
 from .backends.base import BackendError, text_of
 from .backends.queue import Priority
 from .settings.thinking import OFF
@@ -73,10 +73,28 @@ def media_type(image: bytes) -> str:
         return "image/png"
 
 
+def _fit(image: bytes) -> tuple[bytes, str]:
+    """Resize oversized images to attachments.WIRE_EDGE before base64 encoding."""
+    try:
+        with Image.open(io.BytesIO(image)) as im:
+            mime = Image.MIME.get(im.format or "", "image/png")
+            if getattr(im, "is_animated", False) or max(im.width, im.height) <= attachments.WIRE_EDGE:
+                return image, mime
+            im = ImageOps.exif_transpose(im)
+            im.thumbnail((attachments.WIRE_EDGE, attachments.WIRE_EDGE))
+            alpha = "A" in im.getbands() or "transparency" in im.info
+            buf = io.BytesIO()
+            im.convert("RGBA" if alpha else "RGB").save(buf, "WEBP", quality=80)
+            return buf.getvalue(), "image/webp"
+    except Exception:
+        return image, "image/png"
+
+
 def messages(image: bytes, question: str, answer_as: str) -> list[dict]:
     form = prompts.text(__file__, f"vision_{answer_as}.md").strip()
     text = f"{prompts.text(__file__, 'vision.md').rstrip()}\n\nQuestion: {question}\n{form}"
-    url = f"data:{media_type(image)};base64,{base64.b64encode(image).decode()}"
+    data, mime = _fit(image)
+    url = f"data:{mime};base64,{base64.b64encode(data).decode()}"
     return [{"role": "user", "content": [{"type": "text", "text": text},
                                          {"type": "image_url", "image_url": {"url": url}}]}]
 
