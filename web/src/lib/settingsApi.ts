@@ -25,6 +25,8 @@ export type Cap = 'chat' | 'tools' | 'vision' | 'embeddings' | 'rerank' | 'image
 export type ModelConfig = {
   label?: string
   caps?: Cap[]
+  /** tools or vision explicitly overridden by the user over server_caps */
+  caps_override?: Cap[]
   context?: number
   /** parallel slots: requests at once on this model; empty: one */
   slots?: number
@@ -341,9 +343,9 @@ export const settingsApi = {
   available: (pid: string, refresh = false) =>
     request<{ models: Available[]; total: number }>(`/providers/${enc(pid)}/available-models${refresh ? '?refresh=true' : ''}`),
   putModel: (pid: string, model: string, m: ModelConfig) =>
-    request<{ ref: string }>(`/providers/${enc(pid)}/models/${model.split('/').map(enc).join('/')}`, json('PUT', m)),
+    request<{ ref: string }>(`/providers/${enc(pid)}/models/${enc(model)}`, json('PUT', m)),
   deleteModel: (pid: string, model: string) =>
-    del<{ deleted: boolean }>(`/providers/${enc(pid)}/models/${model.split('/').map(enc).join('/')}`),
+    del<{ deleted: boolean }>(`/providers/${enc(pid)}/models/${enc(model)}`),
 
   /** write-only: the answer only says whether a key is set */
   setKey: (pid: string, key: string) => request<KeyState>(`/secrets/${enc(pid)}`, json('PUT', { key })),

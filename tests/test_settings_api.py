@@ -388,3 +388,34 @@ async def test_use_the_default_forgets_a_saved_address(api, monkeypatch):
     searxng = (await api.put("/api/services/searxng", json={"url": ""})).json()
     assert searxng["services"]["searxng"]["default"] == "http://127.0.0.1:8888", \
         "a cleared address hides the field's default"
+
+
+async def test_underscore_hosts_docker_hint_auto_roles_and_encoded_model_paths(api, monkeypatch):
+    from urllib.parse import quote
+    import httpx
+    from celine.settings import kinds
+
+    assert kinds.valid_url("http://llama_server:8080/v1")
+    assert kinds.address("192.168.1.20:11434/api/tags") == "http://192.168.1.20:11434"
+    assert kinds.root_of("http://192.168.1.20:5001/api/v1") == "http://192.168.1.20:5001"
+
+    monkeypatch.setattr(kinds, "IN_DOCKER", True)
+    def down(req):
+        raise httpx.ConnectError("refused")
+    res = await kinds.check("openai", "http://localhost:11434/v1", None, key_required=False,
+                            transport=httpx.MockTransport(down))
+    assert "http://host.docker.internal:11434" in res["sentence"]
+
+    await api.put("/api/roles", json={"roles": {}})
+    box = {"kind": "openai", "label": "Local", "base_url": "http://llama_server:8080/v1",
+           "models": {}}
+    assert (await api.put("/api/providers/local", json=box)).status_code == 200
+    mid = "/models/Gemma 4/gemma-4-12b.gguf"
+    r = await api.put(f"/api/providers/local/models/{quote(mid, safe='')}",
+                      json={"label": "gemma-4-12b.gguf", "caps": ["chat", "tools", "vision"]})
+    assert r.status_code == 200, r.text
+    roles = api.cfg.settings.roles
+    for filled in ("chat", "tasks", "writer", "small", "vision", "screen"):
+        assert roles[filled]["chain"] == [f"local/{mid}"], filled
+    assert not roles.get("guard", {}).get("chain")
+    assert not roles.get("decisions", {}).get("chain")

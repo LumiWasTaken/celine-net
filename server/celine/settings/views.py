@@ -84,8 +84,9 @@ def kinds_view() -> list[dict[str, Any]]:
 # with the role's caps, every preset for the ComfyUI roles. Settings shows it, change it there.
 # A cloud model provider fills none: the user picks its models in the role's list. ComfyUI
 # (Images & Music, no Cloud switch) fills its preset roles wherever it runs.
-AUTO_ROLES = ("chat", "small", "embeddings", "reranker", "vision",
-              "image_generation", "music_generation", "transcription", "speech")
+AUTO_ROLES = ("chat", "tasks", "writer", "small", "embeddings", "reranker",
+              "vision", "screen", "image_generation", "music_generation",
+              "transcription", "speech")
 _ALL = ("image_generation", "music_generation")
 
 
@@ -121,7 +122,9 @@ def merge_discovered(s, pid: str, found: list[dict]) -> dict[str, Any] | None:
         d = by_id.get(mid)
         if not d:
             continue
-        caps = list(dict.fromkeys([*(stored.get("caps") or []), *(d.get("caps") or [])]))
+        over = set(stored.get("caps_override") or ())
+        from_server = [c for c in (d.get("caps") or []) if c not in over]
+        caps = list(dict.fromkeys([*(stored.get("caps") or []), *from_server]))
         if caps and caps != stored.get("caps"):
             stored["caps"] = caps
             changed = True

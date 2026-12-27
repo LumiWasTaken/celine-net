@@ -195,7 +195,10 @@ async def put_model(request: Request, response: Response, pid: str, model: str,
                                p["base_url"])
         providers = copy.deepcopy(s.providers)
         providers[pid].setdefault("models", {})[model] = clean
-        out = await reload.commit(services_of(request), {"providers": providers})
+        changes: dict = {"providers": providers}
+        if filled := views.fill_roles(s, pid, providers[pid]):
+            changes["roles"] = filled
+        out = await reload.commit(services_of(request), changes)
         m = settings_of(request).providers[pid]["models"][model]
         etag(response, version(m))
         return {"ref": f"{pid}/{model}", "model": m, "version": version(m), **out}

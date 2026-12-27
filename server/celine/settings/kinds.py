@@ -9,7 +9,9 @@ Discovery and the test take an optional httpx transport so tests never touch a n
 from __future__ import annotations
 
 import re
+import shlex
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -56,6 +58,9 @@ ANTHROPIC_BETAS = "thinking-binding-controls-2026-08-01"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")     # Anthropic's, weakest first
 
 
+IN_DOCKER = Path("/.dockerenv").exists()
+
+
 def address(raw: str, hosted: bool = False) -> str:
     """The address as typed, with a scheme and without a trailing slash or an endpoint:
     `192.168.1.20:11434/v1/chat/completions` -> `http://192.168.1.20:11434/v1`."""
@@ -63,9 +68,11 @@ def address(raw: str, hosted: bool = False) -> str:
     if url and "://" not in url:
         url = ("https://" if hosted else "http://") + url
     url = url.rstrip("/")
-    for tail in ("/chat/completions", "/completions", "/embeddings"):
+    for tail in ("/chat/completions", "/completions", "/embeddings", "/models",
+                 "/api/tags", "/api/chat", "/api/ps"):
         if url.endswith(tail):
             url = url[: -len(tail)]
+            break
     return url
 
 
@@ -80,7 +87,7 @@ def normalize_url(kind: str, raw: str) -> str:
     return url
 
 
-_HOST = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.?)+$|^\[?[0-9a-fA-F:]+\]?$")
+_HOST = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9_-]{0,61}[A-Za-z0-9])?\.?)+$|^\[?[0-9a-fA-F:]+\]?$")
 
 
 def valid_url(url: str) -> bool:
@@ -99,13 +106,24 @@ def valid_url(url: str) -> bool:
 def root_of(base_url: str) -> str:
     """http://h:p/v1 -> http://h:p (Ollama's /api and llama-swap's /running live there)."""
     u = base_url.rstrip("/")
-    return re.sub(r"/v1$", "", u)
+    return re.sub(r"/(?:api/v1|v1|api)$", "", u)
 
+
+def short_name(model_id: str) -> str:
+    """File name for a path-like model ID (keeps .gguf); plain or org/model IDs stay."""
+    if "\\" in model_id or model_id.startswith("/") or model_id.lower().endswith(".gguf") \
+            or model_id.count("/") >= 2:
+        tail = re.split(r"[\\/]+", model_id.rstrip("\\/"))[-1]
+        if tail:
+            return tail
+    return model_id
 
 
 # The last resort, for a model its server says nothing about: a word in its name. Wrong
 # guesses are fixed in Settings, Models (the model's capabilities).
-NAMED_CAPS = (("rerank", ["rerank"]), ("embed", ["embeddings"]),
+NAMED_CAPS = (("rerank", ["rerank"]), ("bge-reranker", ["rerank"]), ("jina-reranker", ["rerank"]),
+              ("embed", ["embeddings"]), ("bge-", ["embeddings"]), ("e5-", ["embeddings"]),
+              ("gte-", ["embeddings"]), ("minilm", ["embeddings"]), ("mxbai-", ["embeddings"]),
               ("whisper", ["transcription"]), ("stt", ["transcription"]),
               ("tts", ["speech"]), ("kokoro", ["speech"]),
               ("vision", ["chat", "tools", "vision"]), ("-vl", ["chat", "tools", "vision"]))
@@ -140,20 +158,22 @@ def server_caps(base_url: str, model: str) -> list[str] | None:
 
 
 def caps_of(p: dict[str, Any], name: str) -> list[str]:
-    """One model's caps now: tools and vision as its server states them, else as saved
-    (or guessed when it was added); the rest as saved. A model with a vision twin sees
-    images as the twin does: as the twin's server states, else as saved."""
+    """One model's caps now: tools and vision as its server states them unless overridden
+    in `caps_override`, else as saved (or guessed when it was added); the rest as saved.
+    A model with a vision twin sees images as the twin does."""
     m = (p.get("models") or {}).get(name) or {}
     saved = list(m.get("caps") or [])
+    over = set(m.get("caps_override") or ())
     url = str(p.get("base_url") or "")
     live = server_caps(url, name)
     if twin := m.get("vision_twin"):
         seen = server_caps(url, twin)
-        sees = "vision" in (saved if seen is None else seen)
+        sees = "vision" in (saved if seen is None or "vision" in over else seen)
         live = [c for c in live or saved if c != "vision"] + (["vision"] if sees else [])
     if live is None:
         return saved
-    return [c for c in saved if c not in STATED] + [c for c in live if c in STATED]
+    stated = [c for c in STATED if c not in over]
+    return [c for c in saved if c not in stated] + [c for c in live if c in stated]
 
 
 _outputs: dict[tuple[str, str], int] = {}   # (server, model) -> the most one answer takes
@@ -257,10 +277,11 @@ async def discover(kind: str, base_url: str, key: str | None = None, *,
                 if not isinstance(m, dict) or not m.get("id"):
                     continue
                 mid = str(m["id"])
-                name = str(m.get("name") or "")
+                raw_name = str(m.get("name") or "")
+                label = raw_name if raw_name and raw_name != mid else short_name(mid)
                 told = reported_caps(m)
-                entry: dict[str, Any] = {"id": mid, "name": name or mid,
-                                         "caps": told or guess_caps(mid, name),
+                entry: dict[str, Any] = {"id": mid, "name": label,
+                                         "caps": told or guess_caps(mid, raw_name),
                                          **({} if told else {"guessed": True})}
                 status = (m.get("status") or {}) if isinstance(m.get("status"), dict) else {}
                 if ctx := window_of(m):
@@ -289,6 +310,17 @@ async def discover(kind: str, base_url: str, key: str | None = None, *,
     out.sort(key=lambda e: e["id"].lower())
     _cache[ck] = (time.monotonic(), out)
     return out
+
+
+def _docker_local_hint(url: str, head: str) -> str | None:
+    if not IN_DOCKER:
+        return None
+    u = urlsplit(url)
+    if (u.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    port = f":{u.port}" if u.port else ""
+    return (f"{head} Inside Docker, localhost is this container: try "
+            f"http://host.docker.internal{port} to reach the host machine.")
 
 
 def window_of(m: dict[str, Any]) -> int | None:
@@ -329,11 +361,18 @@ def cmd_window(cmd: str | None, n_ctx: int | None = None) -> int | None:
     when neither says: `--fit` sizes the context at load time and `--fit-ctx` is only
     the least it may shrink to, so a `--fit` line says nothing (the loaded server's
     /props does, backends/router.py)."""
-    args = (cmd or "").split()
+    try:
+        args = [a.strip("\"'") for a in shlex.split(cmd or "", posix=False)]
+    except ValueError:
+        args = (cmd or "").split()
+
     def val(*names: str) -> int | None:
-        for i, a in enumerate(args[:-1]):
-            if a in names and args[i + 1].isdigit():
+        for i, a in enumerate(args):
+            if a in names and i + 1 < len(args) and args[i + 1].isdigit():
                 return int(args[i + 1])
+            for name in names:
+                if a.startswith(f"{name}=") and a[len(name) + 1:].isdigit():
+                    return int(a[len(name) + 1:])
         return None
     n = n_ctx or val("-c", "--ctx-size")
     if not n:
@@ -390,6 +429,17 @@ async def _ollama(c: httpx.AsyncClient, url: str) -> list[dict[str, Any]]:
     return out
 
 
+def _docker_local_hint(url: str, head: str) -> str | None:
+    if not IN_DOCKER:
+        return None
+    u = urlsplit(url)
+    if (u.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    port = f":{u.port}" if u.port else ""
+    return (f"{head} Inside Docker, localhost is this container: try "
+            f"http://host.docker.internal{port} to reach the host machine.")
+
+
 async def _openrouter(c: httpx.AsyncClient, url: str, key: str | None) -> list[dict[str, Any]]:
     r = await c.get(f"{url}/models", headers=headers("openrouter", key))
     r.raise_for_status()
@@ -421,6 +471,17 @@ async def _openrouter(c: httpx.AsyncClient, url: str, key: str | None) -> list[d
     return out
 
 
+def _docker_local_hint(url: str, head: str) -> str | None:
+    if not IN_DOCKER:
+        return None
+    u = urlsplit(url)
+    if (u.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    port = f":{u.port}" if u.port else ""
+    return (f"{head} Inside Docker, localhost is this container: try "
+            f"http://host.docker.internal{port} to reach the host machine.")
+
+
 async def _anthropic(c: httpx.AsyncClient, url: str, key: str | None) -> list[dict[str, Any]]:
     """Every page of /models (`has_more`, `after_id`). Every Claude model takes images and
     tools; its context is `max_input_tokens`, its output `max_tokens`, its thinking words
@@ -450,6 +511,17 @@ async def _anthropic(c: httpx.AsyncClient, url: str, key: str | None) -> list[di
         after = page.get("last_id")
         if not page.get("has_more") or not after:
             return out
+
+
+def _docker_local_hint(url: str, head: str) -> str | None:
+    if not IN_DOCKER:
+        return None
+    u = urlsplit(url)
+    if (u.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    port = f":{u.port}" if u.port else ""
+    return (f"{head} Inside Docker, localhost is this container: try "
+            f"http://host.docker.internal{port} to reach the host machine.")
 
 
 # ---- what runs at an address ---------------------------------------------------------
@@ -538,12 +610,14 @@ async def check(kind: str, base_url: str, key: str | None, *, key_required: bool
         models = await discover(kind, base_url, key, refresh=True, transport=transport)
     except httpx.TimeoutException:
         return {"ok": False, "level": "needs_you",
-                "sentence": f"{host} did not answer within 8 seconds. Make sure the server "
-                             f"is running and the address is right."}
+                "sentence": _docker_local_hint(url, f"{host} did not answer within 8 seconds.")
+                or (f"{host} did not answer within 8 seconds. Make sure the server "
+                    f"is running and the address is right.")}
     except httpx.ConnectError:
         return {"ok": False, "level": "needs_you",
-                "sentence": f"Nothing answered at {host}. Make sure the server is running "
-                             f"and the address is right."}
+                "sentence": _docker_local_hint(url, f"Nothing answered at {host}.")
+                or (f"Nothing answered at {host}. Make sure the server is running "
+                    f"and the address is right.")}
     except httpx.HTTPStatusError as e:
         code = e.response.status_code
         if code in (401, 403):
@@ -574,3 +648,14 @@ async def check(kind: str, base_url: str, key: str | None, *, key_required: bool
         except httpx.HTTPError:
             pass                        # /models answered: the key is checked next time
     return out
+
+
+def _docker_local_hint(url: str, head: str) -> str | None:
+    if not IN_DOCKER:
+        return None
+    u = urlsplit(url)
+    if (u.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+        return None
+    port = f":{u.port}" if u.port else ""
+    return (f"{head} Inside Docker, localhost is this container: try "
+            f"http://host.docker.internal{port} to reach the host machine.")

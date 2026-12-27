@@ -178,9 +178,9 @@ OPTIONS: dict[str, dict[str, tuple]] = {
 # `cloud`: the Cloud switch (settings/agent_models.py provider_cloud); left out, the address
 # says, so a changed address changes it
 _PROVIDER_KEYS = {"kind", "label", "base_url", "cloud", "options", "models"}
-_MODEL_KEYS = {"label", "caps", "context", "slots", "params", "llama", "reasoning_effort",
-               "thinking_levels", "zdr", "provider", "vision_twin", "max_tokens", "cache_ttl",
-               "scale"}
+_MODEL_KEYS = {"label", "caps", "caps_override", "context", "slots", "params", "llama",
+               "reasoning_effort", "thinking_levels", "zdr", "provider", "vision_twin",
+               "max_tokens", "cache_ttl", "scale"}
 # an Anthropic model's `max_tokens` (the API needs one) when unset; its most is what the
 # provider states (settings/kinds.py server_output)
 MAX_TOKENS = 8192
@@ -373,6 +373,12 @@ def validate_model(kind: str, name: str, m: Any, path: str,
                                       "image_generation or music_generation, and only "
                                       "ComfyUI has them.")
     out["caps"] = list(dict.fromkeys(caps))
+    over = m.get("caps_override")
+    if over not in (None, []):
+        if not isinstance(over, list) or any(c not in kinds_mod.STATED for c in over):
+            raise Invalid(f"{path}.caps_override",
+                          "Capability overrides are some of " + ", ".join(kinds_mod.STATED) + ".")
+        out["caps_override"] = list(dict.fromkeys(over))
     for k in ("context", "slots"):
         if m.get(k) not in (None, 0):
             out[k] = _typed(f"{path}.{k}", m[k], "int", None)

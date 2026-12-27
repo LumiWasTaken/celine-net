@@ -18,7 +18,7 @@ import { settingsApi, type Feature, type FeaturesView } from '../../lib/settings
 import { useAction } from '../../lib/useAction'
 import { useAutosave } from '../../lib/useAutosave'
 import { useResource } from '../../lib/useResource'
-import { Button, ConfirmDialog, cx, InlineError, Loaded, Section, StateWord, SubHead, Switch, toast } from '../../ui'
+import { Button, ConfirmDialog, cx, Fold, InlineError, Loaded, Section, StateWord, SubHead, Switch, toast } from '../../ui'
 import { formOf, type SaveRef } from '../WelcomeForms'
 import { Page } from './parts'
 import './settings.css'
@@ -85,50 +85,64 @@ export function FeatureTiers({ view, disabled = false, about = false, free = fal
   setForms?: (f: Record<string, unknown>) => void
   reprobe?: (id: string) => Promise<void>
 }) {
+  const isUnstartedAddon = (f: Feature) =>
+    free && view.features[f.id] === false && (f.state === 'missing' || f.state === 'unset')
+  const renderRow = (f: Feature) => {
+    // a feature with a page of its own links to it (Guard; Images & Music, a
+    // plugin's form page and a connector's source page while on); a plugin's form
+    // lives only on its page
+    const on = view.features[f.id] !== false
+    const page = f.id === 'guard' ? 'guard' : MEDIA.has(f.id) && on ? 'media' : f.form && on ? f.form
+      : f.archive && on && f.kbs[0] ? 'sources' : null
+    const Form = onOpen && !page && !f.form ? formOf(f) : undefined
+    const isOpen = open === f.id
+    return (
+      <div key={f.id}>
+        <div className="feature-line">
+          <FeatureSwitch feature={f} on={view.features[f.id] !== false} about={about} free={free && f.step}
+                         waiting={waits(view, f, free)} disabled={disabled} onChange={v => onChange(flip(view, f.id, v))} />
+          {onOpen && page && (
+            <Button variant="ghost" size="sm" icon={ArrowUpRight}
+                    href={format({ section: 'settings', page, ...(page === 'sources' ? { sub: f.kbs[0] } : {}) })}>
+              {page === 'guard' ? 'Open Guard' : page === 'media' ? 'Open Images & Music' : `Open ${f.label}`}
+            </Button>
+          )}
+          {Form && (
+            <Button variant="ghost" size="sm" icon={isOpen ? ChevronUp : ChevronDown} title="Edit" pressed={isOpen}
+                    onClick={() => onOpen?.(isOpen ? null : f.id)}>Edit</Button>
+          )}
+        </div>
+        {Form && isOpen && (
+          <SetupForm Form={Form} feature={f} value={forms?.[f.id]} onChange={v => setForms?.({ ...forms, [f.id]: v })}
+                     reprobe={() => reprobe?.(f.id) ?? Promise.resolve()} />
+        )}
+      </div>
+    )
+  }
+  const addons = free ? view.catalog.filter(isUnstartedAddon) : []
   return (
     <div className="feature-tiers">
-      {view.tiers.map(t => (
-        <div key={t.id} className="feature-tier">
-          <SubHead>{t.label}</SubHead>
-          {t.id === 'core' ? view.core.map(c => (
-            <div key={c.id} className="feature-row feature-row--core">
-              <Switch checked disabled name={c.label} help={about ? undefined : c.about} onChange={() => undefined}
-                      label={<>{c.label}{about && <span className="feature-about">{c.about}</span>}</>} />
-            </div>
-          )) : view.catalog.filter(f => f.tier === t.id).map(f => {
-            // a feature with a page of its own links to it (Guard; Images & Music, a
-            // plugin's form page and a connector's source page while on); a plugin's form
-            // lives only on its page
-            const on = view.features[f.id] !== false
-            const page = f.id === 'guard' ? 'guard' : MEDIA.has(f.id) && on ? 'media' : f.form && on ? f.form
-              : f.archive && on && f.kbs[0] ? 'sources' : null
-            const Form = onOpen && !page && !f.form ? formOf(f) : undefined
-            const isOpen = open === f.id
-            return (
-              <div key={f.id}>
-                <div className="feature-line">
-                  <FeatureSwitch feature={f} on={view.features[f.id] !== false} about={about} free={free && f.step}
-                                 waiting={waits(view, f, free)} disabled={disabled} onChange={v => onChange(flip(view, f.id, v))} />
-                  {onOpen && page && (
-                    <Button variant="ghost" size="sm" icon={ArrowUpRight}
-                            href={format({ section: 'settings', page, ...(page === 'sources' ? { sub: f.kbs[0] } : {}) })}>
-                      {page === 'guard' ? 'Open Guard' : page === 'media' ? 'Open Images & Music' : `Open ${f.label}`}
-                    </Button>
-                  )}
-                  {Form && (
-                    <Button variant="ghost" size="sm" icon={isOpen ? ChevronUp : ChevronDown} title="Edit" pressed={isOpen}
-                            onClick={() => onOpen?.(isOpen ? null : f.id)}>Edit</Button>
-                  )}
-                </div>
-                {Form && isOpen && (
-                  <SetupForm Form={Form} feature={f} value={forms?.[f.id]} onChange={v => setForms?.({ ...forms, [f.id]: v })}
-                             reprobe={() => reprobe?.(f.id) ?? Promise.resolve()} />
-                )}
+      {view.tiers.map(t => {
+        const items = t.id === 'core' ? [] : view.catalog.filter(f => f.tier === t.id && !isUnstartedAddon(f))
+        if (t.id !== 'core' && items.length === 0) return null
+        return (
+          <div key={t.id} className="feature-tier">
+            <SubHead>{t.label}</SubHead>
+            {t.id === 'core' ? view.core.map(c => (
+              <div key={c.id} className="feature-row feature-row--core">
+                <Switch checked disabled name={c.label} help={about ? undefined : c.about} onChange={() => undefined}
+                        label={<>{c.label}{about && <span className="feature-about">{c.about}</span>}</>} />
               </div>
-            )
-          })}
-        </div>
-      ))}
+            )) : items.map(renderRow)}
+          </div>
+        )
+      })}
+      {addons.length > 0 && (
+        <Fold title="Optional add-ons (not running)">
+          <p className="onb__line">Start optional services with setup.sh or setup.bat, or turn them on later in Settings, Features.</p>
+          {addons.map(renderRow)}
+        </Fold>
+      )}
     </div>
   )
 }

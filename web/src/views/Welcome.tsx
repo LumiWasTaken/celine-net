@@ -333,12 +333,24 @@ function ModelStep({ back, next }: StepNav) {
     const cfg = onboardingModel(model, m, saved.models[model])
     const { id, ...provider } = saved
     await settingsApi.putProvider(id, { ...provider, models: { ...provider.models, [model]: cfg } })
-    // a cloud provider fills no empty role by itself: the model picked here is the chat model
-    if (!(await settingsApi.roles()).roles.chat?.chain.length) await settingsApi.putRole('chat', [`${id}/${model}`])
+    // a cloud provider fills no empty role by itself: fill the core roles from the picked model
+    const current = (await settingsApi.roles()).roles
+    const caps = new Set(cfg.caps ?? ['chat'])
+    const fill: [string, boolean][] = [
+      ['chat', caps.has('chat')],
+      ['tasks', caps.has('chat') && caps.has('tools')],
+      ['writer', caps.has('chat')],
+      ['small', caps.has('chat')],
+      ['vision', caps.has('vision')],
+      ['screen', caps.has('vision')],
+    ]
+    for (const [role, fits] of fill) {
+      if (fits && !current[role]?.chain.length) await settingsApi.putRole(role, [`${id}/${model}`])
+    }
     next()
   }
   return (
-    <StepCard title="Connect a model" back={back} next={next} onNext={onNext}
+    <StepCard title="Connect a model" back={back} next={next} skip={next} onNext={onNext}
               disabled={saved ? !model && 'Choose a model' : (!online && OFFLINE_TITLE) || (!ready(kinds, d) && 'Type an address first.') || (check.busy && 'Checking')}>
       <ProviderFields kinds={kinds} value={d} onChange={edit} autoFocus />
       <div className="onb__check">

@@ -26,7 +26,7 @@ import { useResource, type Resource } from '../../lib/useResource'
 import { ModelChooser, contextWords, findModel, modelDetail, modelName } from '../../components/ModelChooser'
 import { EMPTY_PROVIDER, ProviderFields, host, kindInfo, ready, type ProviderDraft } from '../../components/ProviderFields'
 import {
-  Button, Checkbox, Choice, ConfirmDialog, Dialog, EmptyState, Field, Form, type FormField, InlineError, Input, ListRow, Loaded, LoadingRow, Notice, NumberField, SearchField, Section, StateWord, Step, SubHead, Switch, useContextMenu, VirtualList, type MenuItem, type WordTone,
+  Button, Checkbox, Choice, ConfirmDialog, Dialog, EmptyState, Fold, Field, Form, type FormField, IconButton, InlineError, Input, ListRow, Loaded, LoadingRow, Notice, NumberField, SearchField, Section, StateWord, Step, SubHead, Switch, useContextMenu, VirtualList, type MenuItem, type WordTone,
 } from '../../ui'
 import { Page } from './parts'
 import { ROLE } from '../../lib/media'
@@ -67,6 +67,8 @@ export function ReachWord({ p }: { p: ProviderView }) {
   return <StateWord tone={st.tone}>{st.word}</StateWord>
 }
 
+const PRIMARY_ROLES = new Set(['chat', 'tasks', 'writer', 'small'])
+
 /* ── the chat model first, then the other roles, then the providers ── */
 function ModelsHome({ providers, roles, onChanged }: {
   providers: Resource<Awaited<ReturnType<typeof settingsApi.providers>>>
@@ -80,6 +82,8 @@ function ModelsHome({ providers, roles, onChanged }: {
   // every role but images and music (Images & Music), the chat model first
   const shown = Object.entries(r ?? {}).filter(([k]) => k !== ROLE.images && k !== ROLE.music)
     .sort(([a], [b]) => Number(b === 'chat') - Number(a === 'chat'))
+  const mainRoles = shown.filter(([k, info]) => PRIMARY_ROLES.has(k) || info.chain.length > 0)
+  const moreRoles = shown.filter(([k, info]) => !PRIMARY_ROLES.has(k) && info.chain.length === 0)
   return (
     <Page title="Models">
       <Section title="Providers" help={providers.data?.help} count={providers.data ? list.length : undefined}
@@ -100,8 +104,16 @@ function ModelsHome({ providers, roles, onChanged }: {
           )}
       </Section>
       <Section title="Roles">
-        {r ? shown.map(([k, info]) => <RoleRow key={k} head role={k} info={info} providers={list} onChanged={onChanged} />)
-          : <Loaded res={roles} />}
+        {r ? (
+          <>
+            {mainRoles.map(([k, info]) => <RoleRow key={k} head role={k} info={info} providers={list} onChanged={onChanged} />)}
+            {moreRoles.length > 0 && (
+              <Fold title="More roles">
+                {moreRoles.map(([k, info]) => <RoleRow key={k} head role={k} info={info} providers={list} onChanged={onChanged} />)}
+              </Fold>
+            )}
+          </>
+        ) : <Loaded res={roles} />}
       </Section>
       {adding && providers.data && (
         <AddProvider kinds={providers.data.kinds} cloudHelp={providers.data.cloud_help} taken={providers.data.providers.map(p => p.id)}
@@ -125,6 +137,8 @@ export function RoleRow({ role, info, providers, onChanged, fallback, onSave, he
   const online = useOnline()
   const ctx = useContextMenu()
   const [choosing, setChoosing] = useState(false)
+  const [editing, setEditing] = useState<string | null>(null)
+  const openEdit = editing ? findModel(editing, providers) : null
   const save = useAction(async (chain: string[]) => {
     await (onSave ? onSave(chain) : settingsApi.putRole(role, chain))
     onChanged()
@@ -132,7 +146,8 @@ export function RoleRow({ role, info, providers, onChanged, fallback, onSave, he
   const chain = info.chain
   const busy = !online || save.busy
   const swap = (i: number) => void save.run([...chain.slice(0, i), chain[i + 1]!, chain[i]!, ...chain.slice(i + 2)])
-  const menu = (i: number, label: string): MenuItem[] => [
+  const menu = (i: number, label: string, ref: string, canEdit: boolean): MenuItem[] => [
+    ...(canEdit ? [{ label: 'Edit', icon: Pencil, disabled: !online, onSelect: () => setEditing(ref) }, 'sep' as const] : []),
     { label: 'Move up', icon: ArrowUp, disabled: busy || i === 0, onSelect: () => swap(i - 1) },
     { label: 'Move down', icon: ArrowDown, disabled: busy || i === chain.length - 1, onSelect: () => swap(i) },
     'sep',
@@ -150,12 +165,16 @@ export function RoleRow({ role, info, providers, onChanged, fallback, onSave, he
       {info.models.length > 0 ? (
         <div className="rows">
           {info.models.map((m, i) => {
+            const found = findModel(m.ref, providers)
             // the server's sentence: a model gone from its provider, else its provider's view of it
-            const problem = m.problem ?? findModel(m.ref, providers)?.model.problem ?? null
-            const items = menu(i, m.label)
+            const problem = m.problem ?? found?.model.problem ?? null
+            const items = menu(i, m.label, m.ref, !!found)
             return (
               <ListRow key={m.ref} density="lg" leading={info.models.length > 1 ? <Step n={i + 1} /> : undefined} title={m.label} subtitle={m.provider_label}
+                       tooltip={found && found.model.name !== m.label ? found.model.name : undefined}
                        detail={problem && <StateWord tone="warn">{problem}</StateWord>}
+                       onClick={found ? () => setEditing(m.ref) : undefined}
+                       trailing={found && <IconButton icon={Pencil} size="sm" label={`Edit ${m.label}`} disabled={!online} onClick={() => setEditing(m.ref)} />}
                        onContextMenu={e => ctx.open(e, items, m.label)} press={ctx.press(() => items, m.label)}
                        menu={items} />
             )
@@ -165,6 +184,9 @@ export function RoleRow({ role, info, providers, onChanged, fallback, onSave, he
       <div>{add}</div>
       {save.error && <InlineError compact message={save.error} />}
       {ctx.menu}
+      {openEdit && (
+        <ModelDialog p={openEdit.provider} m={openEdit.model} onClose={() => setEditing(null)} onChanged={onChanged} />
+      )}
       {choosing && (
         <ModelChooser title={`Add model to ${info.label}`} providers={providers} needs={info.needs} skip={chain}
                       onPick={ref => { setChoosing(false); void save.run([...chain, ref]) }}
@@ -250,6 +272,7 @@ function ProviderPage({ p, providers, kinds, cloudHelp, onChanged, onSaved }: {
               const items = menu(m)
               return (
                 <ListRow key={m.ref} density="lg" title={modelName(m)} subtitle={facts || undefined} aside={m.used_by.join(', ') || undefined}
+                         tooltip={m.name !== modelName(m) ? m.name : undefined}
                          detail={(trouble || stale) && <StateWord tone="warn">{trouble || stale}</StateWord>}
                          onClick={() => setEditing(m.name)} onContextMenu={e => ctx.open(e, items, modelName(m))}
                          press={ctx.press(() => items, modelName(m))}
@@ -329,7 +352,9 @@ function withParams(cfg: ModelConfig, key: string, value: unknown): ModelConfig 
 
 const whole = (t: string) => !t.trim() || /^[1-9]\d*$/.test(t.trim())
 
-type ModelDraft = { label: string; context: string; slots: string; maxTokens: string; slug: string; caps: Cap[]; thinking: string; effort: string }
+type ModelDraft = { label: string; context: string; slots: string; maxTokens: string; slug: string; caps: Cap[]; capsOverride: Cap[]; thinking: string; effort: string }
+
+const MODEL_CAPS = ['chat', 'tools', 'vision', 'embeddings', 'rerank', 'transcription', 'speech', 'decisions'] as const
 
 /** a switch or a choice saves at once, a name or a number when you leave its field (a
     number only while it is whole); Close keeps what was saved */
@@ -342,7 +367,8 @@ function ModelDialog({ p, m, onClose, onChanged }: { p: ProviderView; m: Provide
   const kw = ((stored.llama ?? {}) as Llama).chat_template_kwargs?.enable_thinking
   const [d, setD] = useState<ModelDraft>(() => ({
     label: stored.label ?? '', context: stored.context ? String(stored.context) : '', slots: String(stored.slots ?? SLOTS),
-    maxTokens: String(stored.max_tokens ?? MAX_TOKENS), slug: stored.provider ?? '', caps: stored.caps ?? m.caps ?? ['chat'],
+    maxTokens: String(stored.max_tokens ?? MAX_TOKENS), slug: stored.provider ?? '',
+    caps: stored.caps ?? m.caps ?? ['chat'], capsOverride: stored.caps_override ?? [],
     thinking: kw === true ? 'on' : kw === false ? 'off' : '',
     effort: typeof stored.params?.reasoning_effort === 'string' ? stored.params.reasoning_effort : '',
   }))
@@ -353,6 +379,7 @@ function ModelDialog({ p, m, onClose, onChanged }: { p: ProviderView; m: Provide
     const num = (t: string, dflt?: number) => (t.trim() && Number(t) !== dflt ? Number(t) : undefined)
     let next: ModelConfig = { ...stored, label: x.label.trim() || undefined, context: num(x.context), slots: num(x.slots, SLOTS),
                               caps: x.caps.length ? x.caps : undefined,
+                              caps_override: x.capsOverride.length ? x.capsOverride : undefined,
                               max_tokens: kind === 'anthropic' ? num(x.maxTokens, MAX_TOKENS) : stored.max_tokens,
                               provider: kind === 'openrouter' ? x.slug.trim() || undefined : stored.provider }
     if (params && llama && !m.thinking_offered?.length) {
@@ -370,16 +397,29 @@ function ModelDialog({ p, m, onClose, onChanged }: { p: ProviderView; m: Provide
     setD(x)
     if (![x.context, x.slots, x.maxTokens].some(invalid)) auto.set('model', build(x), when)
   }
+  const effectiveCap = (c: Cap, x: ModelDraft = d) => {
+    const s = stated(m, c)
+    return s !== null && !x.capsOverride.includes(c) ? s : x.caps.includes(c)
+  }
+  const toggleCap = (c: Cap, v: boolean) => {
+    const caps = MODEL_CAPS.filter(k => (k === c ? v : effectiveCap(k)))
+    const capsOverride = c === 'tools' || c === 'vision'
+      ? [...new Set([...d.capsOverride, c])]
+      : d.capsOverride
+    change({ caps, capsOverride })
+  }
+  const serverStated = m.server_caps ? m.server_caps.filter(c => c === 'tools' || c === 'vision') : null
   const text = (k: 'label' | 'context' | 'slots' | 'maxTokens' | 'slug') => ({
     value: d[k], disabled: !online, onChange: (v: string) => change({ [k]: v }, 'blur'), onBlur: auto.flush,
   })
   const words = m.thinking_offered ?? []
   const efforts = [{ value: '', label: 'Default' }, { value: 'none', label: 'Off' },
                    ...[...words, ...(d.effort && d.effort !== 'none' && !words.includes(d.effort) ? [d.effort] : [])].map(w => ({ value: w, label: w }))]
+  const shownLabel = d.label.trim() || m.name
   return (
     <Dialog title={modelName(m)} onClose={onClose} size="sm" actions={<Button onClick={onClose}>Close</Button>}>
       <form className="dialog__form" onSubmit={e => { e.preventDefault(); auto.flush() }}>
-        <Field label="Name">
+        <Field label="Name" hint={shownLabel !== m.name ? m.name : undefined}>
           <Input {...text('label')} placeholder={m.name} onChange={e => change({ label: e.target.value }, 'blur')} />
         </Field>
         <NumberField label="Context size" unit="tokens" min={1} {...text('context')} invalid={invalid(d.context)}
@@ -391,12 +431,12 @@ function ModelDialog({ p, m, onClose, onChanged }: { p: ProviderView; m: Provide
             <Input mono {...text('slug')} placeholder="deepinfra/fp4" spellCheck={false} onChange={e => change({ slug: e.target.value }, 'blur')} />
           </Field>
         )}
-        <Field label="Capabilities" group>
+        <Field label="Capabilities" group hint={serverStated ? `Server: ${serverStated.join(', ') || 'none'}` : undefined}>
           <div className="settings__caps">
-            {(['chat', 'tools', 'vision', 'embeddings', 'rerank', 'transcription', 'speech', 'decisions'] as const).map(c => (
+            {MODEL_CAPS.map(c => (
               <Switch key={c} label={c.charAt(0).toUpperCase() + c.slice(1)}
-                      checked={stated(m, c) ?? d.caps.includes(c)} disabled={!online || stated(m, c) !== null}
-                      onChange={v => change({ caps: v ? [...d.caps, c] : d.caps.filter(x => x !== c) })} />
+                      checked={effectiveCap(c)} disabled={!online}
+                      onChange={v => toggleCap(c, v)} />
             ))}
           </div>
         </Field>
@@ -485,7 +525,7 @@ function AddModels({ p, onClose, onAdded }: { p: ProviderView; onClose: () => vo
   }, [list.data, q])
   // a model the server does not list: the name as typed
   const typed = q.trim()
-  const unlisted = !!typed && !/[\s'"]/.test(typed) && !(list.data?.models ?? []).some(d => d.id === typed)
+  const unlisted = !!typed && !/['"]/.test(typed) && !(list.data?.models ?? []).some(d => d.id === typed)
   const addTyped = useAction(async () => {
     await settingsApi.putModel(p.id, typed, { label: typed, ...(zdr ? { zdr: true } : {}), ...(provider.trim() ? { provider: provider.trim() } : {}) })
     onAdded(); onClose()

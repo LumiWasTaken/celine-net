@@ -519,9 +519,10 @@ class Router:
     def _props(self, pid: str, url: str, loaded: frozenset | None) -> dict[str, str] | None:
         """{model: its /props url} for each model llama-swap lists as loaded at `url`
         (its /running); None for another kind of provider, or no answer."""
+        from urllib.parse import quote
         if not self._swap(pid) or loaded is None:
             return None
-        return {m: f"{url[:-len('/running')]}/upstream/{m}/props" for m in loaded}
+        return {m: f"{url[:-len('/running')]}/upstream/{quote(m, safe='')}/props" for m in loaded}
 
     def _ps_windows(self, pid: str, status: int, data: Any) -> None:
         """The context each model Ollama has loaded runs with (/api/ps

@@ -362,7 +362,8 @@ async def test_a_providers_card_shows_its_cloud_switch_when_it_changes(app):
     assert not got.is_error, got.content
     assert ("Cloud", "Off \u2192 On") in yes.facts[-1], "the new address is outside"
     got = await sk.propose(ctx, target="providers.lan", changes={"cloud": False}, why="w")
-    assert yes.facts[-1] == [("Cloud", "On \u2192 Off")]
+    assert yes.facts[-1] == [("Cloud", "On \u2192 Off"), ("Tasks", "lan/small"),
+                             ("Writing", "lan/small"), ("Browser screenshots", "lan/small")]
     assert app.cfg.settings.providers["lan"]["cloud"] is False
     read = json.loads((await sk.read(ctx, target="providers.lan")).content)
     assert next(f for f in read["fields"] if f["key"] == "cloud")["value"] is False

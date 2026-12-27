@@ -43,6 +43,9 @@ export function ProviderFields({ kinds, value: d, onChange, cloud, withKey = tru
     onChange({ ...d, kind, url })
   }
   const typed = d.url.trim() ? host(d.url.includes('://') ? d.url.trim() : `http://${d.url.trim()}`) : ''
+  const placeholder = d.kind === 'llama-server' || d.kind === 'llama-swap' ? 'http://192.168.1.20:8080'
+    : d.kind === 'openai' ? 'http://192.168.1.20:1234'
+    : 'http://192.168.1.20:11434'
   return (
     <>
       <Field label="Type" group>
@@ -51,7 +54,7 @@ export function ProviderFields({ kinds, value: d, onChange, cloud, withKey = tru
                           ...ORDER.flatMap(k => { const i = kindInfo(kinds, k); return i ? [{ value: i.kind, label: i.label }] : [] })]} />
       </Field>
       <Field label="Address">
-        <Input value={d.url} placeholder="http://192.168.1.20:11434" spellCheck={false} autoFocus={autoFocus}
+        <Input value={d.url} placeholder={placeholder} spellCheck={false} autoFocus={autoFocus}
                onChange={e => onChange({ ...d, url: e.target.value })} />
       </Field>
       {cloud && (

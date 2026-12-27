@@ -246,3 +246,36 @@ async def test_what_a_server_says_never_makes_the_settings_invalid(tmp_path, mon
     assert write.save(cfg, {"address": {"origin": "https://celine.example.net"}}) == ["address"]
     assert write.save(cfg, {"roles": {"vision": {"chain": ["home/model-a"]},
                                       "small": {"chain": ["home/two-slots"]}}}) == ["roles"]
+
+
+async def test_caps_override_and_gguf_display_names_and_embedding_guesses():
+    from celine.settings import views
+    from celine.settings.registry import Settings, validate_model
+
+    win_id = r"C:\_genAI\textGen\GGUFs\Gemma4-12B\gemma-4-12b-it-Q6_K.gguf"
+    assert kinds.short_name(win_id) == "gemma-4-12b-it-Q6_K.gguf"
+    assert kinds.short_name("/models/qwen.gguf") == "qwen.gguf"
+    assert kinds.short_name("Qwen/Qwen3-14B") == "Qwen/Qwen3-14B"
+    assert kinds.short_name("my-model-27b") == "my-model-27b"
+
+    found = await kinds.discover(
+        "openai", "http://home:9931/v1", refresh=True,
+        transport=_server({"/v1/models": {"data": [{"id": win_id}]}}))
+    assert found[0]["id"] == win_id and found[0]["name"] == "gemma-4-12b-it-Q6_K.gguf"
+
+    for emb in ("BAAI/bge-m3", "intfloat/e5-large-v2", "Alibaba-NLP/gte-large",
+                "sentence-transformers/all-MiniLM-L6-v2", "mxbai-embed-large"):
+        assert kinds.guess_caps(emb) == ["embeddings"], emb
+    assert kinds.guess_caps("BAAI/bge-reranker-v2-m3") == ["rerank"]
+
+    assert kinds.cmd_window(r'"C:\llama\llama-server.exe" -m "C:\My Models\m.gguf" --ctx-size=32768 --parallel=2') == 16384
+
+    kinds.stated_caps("http://home:8080/v1", {"m1": ["chat"], "m2": ["chat", "tools", "vision"]})
+    p = {"kind": "openai", "base_url": "http://home:8080/v1", "models": {
+        "m1": validate_model("openai", "m1", {"caps": ["chat", "tools"], "caps_override": ["tools"]}, "m", "http://home:8080/v1"),
+        "m2": validate_model("openai", "m2", {"caps": ["chat"], "caps_override": ["tools", "vision"]}, "m", "http://home:8080/v1"),
+    }}
+    assert kinds.caps_of(p, "m1") == ["chat", "tools"]
+    assert kinds.caps_of(p, "m2") == ["chat"]
+    s = Settings(providers={"home": p})
+    assert views.merge_discovered(s, "home", [{"id": "m2", "caps": ["chat", "tools", "vision"]}]) is None
