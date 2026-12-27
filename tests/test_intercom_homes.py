@@ -80,6 +80,24 @@ async def test_from_a_chat_its_words_there_reach_the_user_and_a_timed_one_lands_
         "it lands without a turn"
 
 
+async def test_plain_chat_reply_to_and_owner_name_do_not_open_intercom_threads(store, clock):
+    cfg, skill = _skill(store)
+    chat = await conversations.create(store, "Plans")
+    ctx = ToolContext(chat, "t", "k", store, cfg, None)
+
+    by_name = await skill.send(ctx, to=cfg.user, text="the flat is free")
+    assert not by_name.is_error and by_name.content.startswith(f"This chat is where {cfg.user} reads you")
+    assert await store.read(lambda c: c.execute("SELECT count(*) FROM intercom").fetchone()[0]) == 0
+
+    plain = (await skill.app.intercom.send("user", f"agent:{chat}", "hey there"))["intercom_id"]
+    via_reply = await skill.send(ctx, reply_to=plain, text="hi back")
+    assert not via_reply.is_error and via_reply.content.startswith(f"This chat is where {cfg.user} reads you")
+    via_both = await skill.send(ctx, to="user", reply_to=plain, text="hi back")
+    assert not via_both.is_error and via_both.content.startswith(f"This chat is where {cfg.user} reads you")
+    assert await store.read(lambda c: rows.threads(c, None)) == [], \
+        "reply_to on a plain chat message never opens an Intercom inbox thread"
+
+
 async def test_a_chat_turn_that_answers_their_thread_reply_writes_into_that_thread(store):
     cfg, skill = _skill(store)
     chat = await conversations.create(store, "Plans")

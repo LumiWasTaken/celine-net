@@ -115,11 +115,12 @@ class IntercomSkill:
         self,
         ctx: ToolContext,
         text: Annotated[str, "The message."],
-        to: Annotated[str, '"user" for {{username}}, "me" for yourself, "parent", "team", '
+        to: Annotated[str, '"me" for a timed reminder to yourself, "parent", "team", '
                            '"all" for everyone working, "bastet", a sub-agent\'s or '
                            'mission\'s name, a conversation id, run:<id> for a Routine\'s run '
-                           'or routine:<name> for its newest run. Several, comma '
-                           'separated. '
+                           'or routine:<name> for its newest run, or "user" for {{username}} '
+                           'when away from a chat (or with in/at to schedule a message). '
+                           'Several, comma separated. '
                            'With reply_to and no to, it goes to the one who wrote that '
                            'message.'] = "",
         *,
@@ -140,15 +141,16 @@ class IntercomSkill:
                                                  "file you sent) or one {{username}} "
                                                  "attached here."] = None,
     ) -> ToolResult:
-        """Write to {{username}}, yourself, your parent, your team, everyone working,
-        Bastet, or a sub-agent or mission by name. It answers in the thread you are in (the one
+        """Write to yourself, your parent, your team, everyone working, Bastet, a
+        sub-agent or mission by name, or {{username}}. In a chat with {{username}}, reply
+        in the chat itself (do not call intercom__send unless scheduling a later message
+        with in or at). It answers in the thread you are in (the one
         your instructions name); reply_to answers another message in its thread,
         new_thread starts one. With in or at it lands
         later; to "me" that is a reminder that starts your turn then, or joins the one
-        running. To "user" from a chat with them: what you write in the chat reaches
-        them, and with in or at your text lands in the chat then, as your message. From a
-        background task or a Routine's run: it starts a chat for them with your text as
-        its first message (subject: its name), and their answer comes to you there."""
+        running. From a background task or a Routine's run: it starts a chat for them
+        with your text as its first message (subject: its name), and their answer comes
+        to you there."""
         if not text.strip():
             return ToolResult(content="text is the message.", is_error=True)
         if not to.strip() and reply_to is None:
@@ -176,13 +178,26 @@ class IntercomSkill:
             if isinstance(row, str):
                 return ToolResult(content=row, is_error=True)
             files.append(row["id"])
-        words = [w.strip() for w in to.split(",") if w.strip()]
+        owner = (self.cfg.user or "").strip().casefold()
+        words = ["user" if owner and w.strip().casefold() == owner else w.strip()
+                 for w in to.split(",") if w.strip()]
+        if reply_to is not None:
+            replied = await ctx.store.read(lambda c: c.execute(
+                f"SELECT from_addr, {rows.PLAIN} AS plain FROM intercom i WHERE i.id=?",
+                (reply_to,)).fetchone())
+            if replied is not None and replied["plain"]:
+                # a plain composer message is not an Intercom thread: treat as a chat send
+                reply_to = None
+                if not words:
+                    words = ["user"]
         told = await self._to_user(ctx, text, subject, due, files) \
             if "user" in words and reply_to is None else None
         if told is not None:
             words = [w for w in words if w != "user"]
             if not words:
                 return told
+            to = ", ".join(words)
+        elif words:
             to = ", ".join(words)
         drafts = [await draft_of(ctx.store, aid) for aid in files]
         try:
