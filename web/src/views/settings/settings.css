@@ -8,7 +8,12 @@
   background: var(--surface-1); border-right: 1px solid var(--border);
 }
 .settings__nav-error { padding: var(--s-2) var(--s-4) 0; }
-.settings__list { padding: var(--s-2) 0; }
+.settings__list {
+  flex: 1; min-height: 0; overflow-y: auto;
+  display: flex; flex-direction: column; gap: var(--s-0);
+  padding: var(--s-2) var(--s-2) var(--s-5);
+}
+.settings__list .list-row { min-height: var(--h-md); font-size: var(--t-lg); }
 .settings__filter { padding: var(--s-1) 0; }
 .settings__icon { width: var(--icon-lg); display: inline-flex; justify-content: flex-start; flex: none; color: var(--text-muted); }
 .settings__list [aria-current='true'] .settings__icon, .settings__list [aria-current='true'] .settings__icon > * { color: var(--accent); }

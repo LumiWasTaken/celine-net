@@ -231,10 +231,11 @@ export const sourceIcon = (source?: string | null): LucideIcon | undefined => (s
 
 /* Which app a chat or hit comes from: a small monochrome glyph, the name in its
    tooltip and accessible name. Scales to 20 sources without 20 colours. */
-export function SourceGlyph({ source, label, showLabel = false, className }: {
+export function SourceGlyph({ source, label, size = ICON.sm, showLabel = false, className }: {
   source?: string | null
   /** overrides the default name ("WhatsApp"), e.g. the source's own title */
   label?: string
+  size?: number
   showLabel?: boolean
   className?: string
 }) {
@@ -244,7 +245,7 @@ export function SourceGlyph({ source, label, showLabel = false, className }: {
   return (
     <span className={cx('source-glyph', className)} title={name}
           role="img" aria-label={showLabel ? undefined : name}>
-      <Icon size={ICON.sm} aria-hidden />
+      <Icon size={size} aria-hidden />
       {showLabel && <span>{name}</span>}
     </span>
   )

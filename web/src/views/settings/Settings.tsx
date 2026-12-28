@@ -15,7 +15,7 @@ import { useResource } from '../../lib/useResource'
 import { format, useNav, type Route } from '../../lib/nav'
 import { useSources, type Source } from '../../lib/sources'
 import { LINK } from '../../lib/settingsApi'
-import { EmptyState, ICON, InlineError, PlaceHead, ListRow, ListSection, SearchField, SourceGlyph, StateWord, VirtualList } from '../../ui'
+import { EmptyState, ICON, InlineError, PlaceHead, ListRow, ListSection, SearchField, SourceGlyph, StateWord } from '../../ui'
 import { LevelWord, Page } from './parts'
 import { Advanced, General } from './General'
 import { Features } from './Features'
@@ -125,9 +125,13 @@ export function Settings({ active, status }: { active: boolean; status: ConfigSt
     for (const s of shown) out.push({ type: 'source', source: s })
     if (q && shown.length === 0) out.push({ type: 'none', query: filter })
     out.push({ type: 'section', label: 'App' })
+    const activeForms = forms.filter(f => !off.has(f.id))
     for (const p of PAGES.slice(4)) {
       if ((p.id === 'security' && !auth?.login) || off.has(p.id)) continue
-      if (p.id === 'advanced') for (const f of forms) if (!off.has(f.id)) out.push({ type: 'page', ...f, icon: Puzzle })
+      if (p.id === 'advanced' && activeForms.length > 0) {
+        out.push({ type: 'section', label: 'Plugins' })
+        for (const f of activeForms) out.push({ type: 'page', ...f, icon: Puzzle })
+      }
       out.push({ type: 'page', ...p })
     }
     return out
@@ -147,39 +151,51 @@ export function Settings({ active, status }: { active: boolean; status: ConfigSt
         {sources.error && !sources.data && (
           <div className="settings__nav-error"><InlineError compact message={sources.error} onRetry={sources.reload} /></div>
         )}
-        <VirtualList items={items} label="Settings pages" inset={8} className="settings__list"
-                     getKey={(it, i) => it.type === 'source' ? `s:${it.source.id}` : it.type === 'page' ? it.id : `${it.type}:${i}`}
-                     estimate={i => { const it = items[i]; return it?.type === 'section' ? 36 : it?.type === 'filter' ? 48 : 32 }}
-                     renderRow={it => {
-                       if (it.type === 'section') return <ListSection label={it.label} />
-                       if (it.type === 'filter') {
-                         return <div className="settings__filter"><SearchField size="sm" value={filter} onChange={setFilter} placeholder="Search sources" /></div>
-                       }
-                       if (it.type === 'none') return <EmptyState compact>{noneMatch('settings')}</EmptyState>
-                       if (it.type === 'setup') {
-                         return <ListRow density="sm" href={format({ section: 'welcome', step: 'agent' })} title="Setup"
-                                         leading={<span className="settings__icon"><ListChecks size={ICON.md} aria-hidden /></span>} />
-                       }
-                       if (it.type === 'source') {
-                         const s = it.source
-                         return (
-                           <ListRow density="sm" href={format({ section: 'settings', page: 'sources', sub: s.id })}
-                                    selected={selected(it)} tooltip={s.sentence || undefined}
-                                    leading={<span className="settings__icon"><SourceGlyph source={s.platform} label={s.title} /></span>}
-                                    title={s.title}
-                                    meta={s.problems > 0
-                                      ? <StateWord tone="warn">{count(s.problems, 'problem')}</StateWord>
-                                      : s.level === 'ok' ? undefined : <LevelWord level={s.level} />} />
-                         )
-                       }
-                       return (
-                         <ListRow density="sm" href={format({ section: 'settings', page: it.id })} selected={selected(it)}
-                                  leading={<span className="settings__icon"><it.icon size={ICON.md} aria-hidden /></span>}
-                                  title={it.label}
-                                  meta={it.id === 'people' && sources.data && !people
-                                    ? <StateWord>{LINK.down}</StateWord> : undefined} />
-                       )
-                     }} />
+        <div className="settings__list" role="list" aria-label="Settings pages">
+          {items.map((it, i) => {
+            const key = it.type === 'source' ? `s:${it.source.id}` : it.type === 'page' ? `p:${it.id}` : `${it.type}:${i}`
+            if (it.type === 'section') return <div key={key} role="listitem"><ListSection label={it.label} /></div>
+            if (it.type === 'filter') {
+              return (
+                <div key={key} role="listitem" className="settings__filter">
+                  <SearchField size="sm" value={filter} onChange={setFilter} placeholder="Search sources" />
+                </div>
+              )
+            }
+            if (it.type === 'none') return <div key={key} role="listitem"><EmptyState compact>{noneMatch('settings')}</EmptyState></div>
+            if (it.type === 'setup') {
+              return (
+                <div key={key} role="listitem">
+                  <ListRow href={format({ section: 'welcome', step: 'agent' })} title="Setup"
+                           leading={<span className="settings__icon"><ListChecks size={ICON.lg} aria-hidden /></span>} />
+                </div>
+              )
+            }
+            if (it.type === 'source') {
+              const s = it.source
+              return (
+                <div key={key} role="listitem">
+                  <ListRow href={format({ section: 'settings', page: 'sources', sub: s.id })}
+                           selected={selected(it)} tooltip={s.sentence || undefined}
+                           leading={<span className="settings__icon"><SourceGlyph source={s.platform} label={s.title} size={ICON.lg} /></span>}
+                           title={s.title}
+                           meta={s.problems > 0
+                             ? <StateWord tone="warn">{count(s.problems, 'problem')}</StateWord>
+                             : s.level === 'ok' ? undefined : <LevelWord level={s.level} />} />
+                </div>
+              )
+            }
+            return (
+              <div key={key} role="listitem">
+                <ListRow href={format({ section: 'settings', page: it.id })} selected={selected(it)}
+                         leading={<span className="settings__icon"><it.icon size={ICON.lg} aria-hidden /></span>}
+                         title={it.label}
+                         meta={it.id === 'people' && sources.data && !people
+                           ? <StateWord>{LINK.down}</StateWord> : undefined} />
+              </div>
+            )
+          })}
+        </div>
       </aside>
 
       <main className="settings__page">

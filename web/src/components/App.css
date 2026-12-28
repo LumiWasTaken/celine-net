@@ -61,8 +61,8 @@
 /* its name, until the status is in */
 .rail__wait { display: block; width: 4em; height: 1em; border-radius: var(--r-sm); background: var(--surface-3);
   animation: skeleton calc(var(--dur-pulse) * 4 / 3) var(--ease) infinite; }
-/* a short screen (a 1366x768 laptop): every place still fits, each as tall as a touch target */
-@media (max-height: 860px) { .rail__item { min-height: var(--h-lg); } }
+/* a standard 1080p browser window or shorter: every place still fits without cutting off Settings */
+@media (max-height: 980px) { .rail__item { min-height: var(--h-lg); } }
 /* shorter still (a 768 px laptop under its browser bars): the mark goes, so every place
    and Waiting fit without the rail scrolling */
 @media (max-height: 760px) { .rail__brand { display: none; } .rail { padding-block: var(--s-2); } }
