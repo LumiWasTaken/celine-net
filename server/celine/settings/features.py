@@ -112,10 +112,9 @@ BASE: tuple[Feature, ...] = (
             "Turn it off if nothing from the shellbox should open in a tab.",
             tools=("shell__share", "shell__unshare", "shell__list_shares"),
             probe="celine.shares:probe", start_on=False, after="shellbox",
-            warn="The link of a share is its key. A page opens only for you while you are "
-                 "logged in, but anyone who gets a link can reach what it shares with a "
-                 "script until it ends (24 hours, or what you set) or you stop it. A public "
-                 "share opens for anyone."),
+            warn="A share opens only for you while you are logged in. Once opened, the "
+                 "address in your tab carries its key until it ends (24 hours, or what "
+                 "you set) or you stop it. A public share opens for anyone."),
     Feature("browser", "Browser", "Turns on once the browser answers.",
             "An isolated browser with ad blocking: pages, logins and forms, with a history you can review and a live view you can watch.",
             "Turn it off if you do not run the browser container.",

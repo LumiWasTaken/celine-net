@@ -63,8 +63,8 @@ def person_only(request: Request) -> None:
 
 def proven(request: Request) -> None:
     """A proof from the last minutes in this session (auth/routes.py, /api/auth/reauth)
-    before adding a way to log in, new recovery codes or a named token. With the login
-    off there is nothing to prove."""
+    before changing login methods, recovery codes, tokens, the app's address or Bastet.
+    With the login off there is nothing to prove."""
     auth = getattr(request.app.state, "auth", None)
     if auth is None:
         return

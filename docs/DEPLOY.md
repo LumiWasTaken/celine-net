@@ -478,13 +478,14 @@ setup code there. Log in with a password or a PIN: passkeys need https or localh
 **Recovery.** On the login screen, "Use a recovery code" takes a code and adds a new
 way to log in, any of the three. Each code works once. Settings, Security lists the
 passkeys, passwords and PINs, adds and removes them (never the last one; removing one
-ends its sessions), and makes new recovery codes (the old ones stop working). Adding a
-way to log in, new recovery codes and a new API token ask you to confirm it is you
+ends its sessions), and makes new recovery codes (the old ones stop working). Adding or
+removing a way to log in, new recovery codes, a new API token, changing the app's address
+or Bastet's rules, and turning Guard off for a chat ask you to confirm it is you
 (a passkey, your password or your PIN) unless you did in the last 5 minutes; logging in
 counts. It also lists the browsers logged in, each with when it logged in and when it
 was last seen, and logs out one or every other.
 
-**Stored** (`auth.db`, mode 600): the passkeys' public keys, the passwords and PINs as scrypt hashes, a SHA-256 of each session token with its browser's user agent (trimmed), and the recovery and setup codes as scrypt hashes. **Sessions** end 30 days after last use and 90 days after login; the cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` on https. **Limits.** There are two separate locks. After 5 wrong setup or recovery codes, code entry is locked for everyone for 6 hours. After 5 wrong passwords or PINs from one client address, password and PIN login is locked for that address only, so nobody can lock you out from somewhere else; each further wrong one doubles that lock up to 30 days. A locked kind refuses even the right one, while the other kind still works. Failed logins of any kind are also limited to 10 per client address in 15 minutes.
+**Stored** (`auth.db`, mode 600): the passkeys' public keys, the passwords and PINs as scrypt hashes, a SHA-256 of each session token with its browser's user agent (trimmed), and the recovery and setup codes as scrypt hashes. **Sessions** end 30 days after last use and 90 days after login; the cookie is `HttpOnly`, `SameSite=Strict`, and `Secure` on https. **Limits.** There are two separate per-address locks. After 5 wrong setup or recovery codes from one client address, code entry is locked for that address for 6 hours. After 5 wrong passwords or PINs from one client address, password and PIN login is locked for that address only, so nobody can lock you out from somewhere else; each further wrong one doubles that lock up to 30 days. A locked kind refuses even the right one from that address, while the other kind still works. Failed logins and failed registrations are also limited separately to 10 per client address in 15 minutes.
 
 ## Behind a reverse proxy (https)
 

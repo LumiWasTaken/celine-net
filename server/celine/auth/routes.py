@@ -5,16 +5,17 @@ from it): logging in, and adding the first way to log in with the setup code or 
 new one with a recovery code. `router` holds the rest, reached only with a session
 (Settings, Security): the ways to log in, the sessions, and the proof.
 
-The proof: adding a way to log in, new recovery codes and a named token need the owner
-to have proved it in this session within PROOF_SECONDS (api/deps.py `proven`, else 403
-`proof_needed`). A login is one; /reauth (a password or PIN) and /reauth/start and
+The proof: adding or removing a way to log in, new recovery codes, a named token,
+changing the app's address or Bastet's rules, and turning Bastet off for a chat need the
+owner to have proved it in this session within PROOF_SECONDS (api/deps.py `proven`, else
+403 `proof_needed`). A login is one; /reauth (a password or PIN) and /reauth/start and
 /reauth/finish (a passkey) give another, under the same limits as logging in.
 
-Two limits guard the open routes. Per client address, LOGIN_MAX_FAILURES failed
-logins (passkey, password or PIN) refuse that address's logins for the rest of
-LOGIN_WINDOW (the `not_limited` dependency). And the two locks of store.py: wrong
-setup or recovery codes lock code entry, wrong passwords or PINs lock those, each
-kind on its own.
+Separate per-address limits guard the open routes: LOGIN_MAX_FAILURES failed logins
+refuse that address's logins for LOGIN_WINDOW (`not_limited`), and LOGIN_MAX_FAILURES
+failed registrations refuse that address's registrations (`not_register_limited`). And
+the two per-address locks of store.py: wrong setup or recovery codes lock code entry for
+that address, wrong passwords or PINs lock those, each kind on its own.
 
 Failed attempts are logged with the client address and the kind of failure, never a
 code, a challenge or a credential.
@@ -66,17 +67,26 @@ def not_limited(request: Request) -> None:
                           429)
 
 
+def not_register_limited(request: Request) -> None:
+    """The per-address limit of the three registration routes."""
+    if _auth(request).register_limited(_client(request)):
+        raise CelineError("rate_limited", "Too many failed attempts. Try again in 15 minutes.",
+                          429)
+
+
 def _err(code: str, message: str, status: int, **extra: Any) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message, **extra}},
                         status_code=status)
 
 
 def _reject(request: Request, kind: str, reason: str, answer: JSONResponse, *,
-            login: bool = False, **extra: Any) -> JSONResponse:
-    """Logs a failed attempt and returns its answer. `login`: a failed login, which
-    also counts toward the address's limit."""
+            login: bool = False, register: bool = False, **extra: Any) -> JSONResponse:
+    """Logs a failed attempt and returns its answer. `login` and `register` count toward
+    their separate per-address limits."""
     if login:
         _auth(request).login_failed(_client(request))
+    if register:
+        _auth(request).register_failed(_client(request))
     log.warning("login attempt failed", extra={"event": "auth.failed", "kind": kind,
                                               "client": _client(request), "reason": reason,
                                               **extra})
@@ -153,7 +163,7 @@ async def _try(request: Request, lock: str, kind: str, typed: str,
     opens, or the answer to refuse with. A wrong password or PIN is a failed login."""
     auth = _auth(request)
     login = lock == "secret"
-    addr = _client(request) if login else ""
+    addr = _client(request)
     if kind == "pin" and (until := auth.store.pin_paused()):
         return _reject(request, kind, "locked", _locked("pin", until))
     until, failures = auth.store.attempt(lock, addr)
@@ -168,7 +178,8 @@ async def _try(request: Request, lock: str, kind: str, typed: str,
                 "event": "auth.locked", "lock": lock, "failures": failures, "until": until,
                 "hours": round((until - auth.store.clock()) / 3600, 1)})
             wrong = _locked(lock, until)
-        return _reject(request, kind, "wrong", wrong, login=login, failures=failures)
+        return _reject(request, kind, "wrong", wrong, login=login,
+                       register=not login, failures=failures)
     auth.store.succeeded(lock, addr)
     return ref
 
@@ -243,9 +254,10 @@ def _new_passkey(request: Request, kind: str, c: Ceremony, credential: dict):
         return _reject(request, kind, "verification failed", _err(
             "register_failed", "The app could not add the passkey. Press Add passkey to try "
             "again.", 400),
-            error=type(e).__name__)
+            register=kind == "register", error=type(e).__name__)
     if c.code is not None and not _claim(auth, c.code):
-        return _reject(request, kind, "code already used", _err(*_SETUP_FAILED))
+        return _reject(request, kind, "code already used", _err(*_SETUP_FAILED),
+                       register=kind == "register")
     auth.store.add_passkey(v.credential_id, v.credential_public_key, v.sign_count)
     log.info("passkey added", extra={"event": "auth.passkey_added",
                                      "with": c.code[0] if c.code else "session",
@@ -327,7 +339,7 @@ async def login_secret(request: Request, body: LoginIn):
 
 # ---- registration with the setup code or a recovery code ------------------------------
 
-@open_router.post("/register/start")
+@open_router.post("/register/start", dependencies=[Depends(not_register_limited)])
 async def register_start(request: Request, body: CodeIn):
     ref = await _take_code(request, body.code)
     if isinstance(ref, JSONResponse):
@@ -335,20 +347,20 @@ async def register_start(request: Request, body: CodeIn):
     return _start(request, "register", *_registration_options(request), code=ref)
 
 
-@open_router.post("/register/finish")
+@open_router.post("/register/finish", dependencies=[Depends(not_register_limited)])
 async def register_finish(request: Request, body: Finish):
     auth = _auth(request)
     c = auth.take(body.ceremony, "register")
     if c is None or c.code is None:
         return _reject(request, "register", "no such registration in progress",
-                       _err(*_SETUP_FAILED))
+                       _err(*_SETUP_FAILED), register=True)
     pid = _new_passkey(request, "register", c, body.credential)
     if isinstance(pid, JSONResponse):
         return pid
     return await _signed_in(request, await _after_code(auth, c.code), passkey=pid)
 
 
-@open_router.post("/register/credential")
+@open_router.post("/register/credential", dependencies=[Depends(not_register_limited)])
 async def register_credential(request: Request, body: RegisterCredentialIn):
     """A password or PIN with the setup code (first start) or a recovery code."""
     auth = _auth(request)
@@ -359,7 +371,7 @@ async def register_credential(request: Request, body: RegisterCredentialIn):
         return ref
     if not _claim(auth, ref):
         return _reject(request, "register", "code already used",
-                       _err("wrong_code", "That code does not work.", 400))
+                       _err("wrong_code", "That code does not work.", 400), register=True)
     rid = await anyio.to_thread.run_sync(auth.store.add_credential, body.kind, body.secret,
                                          body.label)
     log.info("credential added", extra={"event": "auth.credential_added", "kind": body.kind,
@@ -405,7 +417,7 @@ async def add_credential(request: Request, body: CredentialIn):
     return {"ok": True, "id": str(rid)}
 
 
-@router.delete("/credentials/{cid}")
+@router.delete("/credentials/{cid}", dependencies=[Depends(proven)])
 async def remove_credential(request: Request, cid: str):
     """A passkey id (base64url) or a credential row id. Never the last one."""
     auth = _auth(request)

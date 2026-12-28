@@ -238,19 +238,19 @@ def test_adding_and_removing_passkeys(app):
     assert third.get("/api/health").status_code == 404 and c.get("/api/health").status_code == 200
 
 
-def test_wrong_codes_lock_code_entry_everywhere_and_failed_logins_one_address(app, caplog):
+def test_wrong_codes_lock_code_entry_per_address_and_failed_logins_one_address(app, caplog):
     auth = app.state.auth
     clock = auth.store.clock = Clock()
     good = auth.store.new_setup_code()
-    c = client(app)
+    c = client(app, address="198.51.100.7")
     with caplog.at_level(logging.WARNING, logger="celine.auth"):
         for _ in range(store_mod.FREE_TRIES):
             r = c.post("/api/auth/register/start", json={"code": credentials.new_code()})
     assert r.status_code == 429 and r.json()["error"]["locked_until"] == clock.t + 6 * 3600
-    # locked: even the right code is not checked, from any address
+    # locked for that address: even the right code is refused there, while another address works
     assert c.post("/api/auth/register/start", json={"code": good}).status_code == 429
     other = client(app, address="203.0.113.9")
-    assert other.post("/api/auth/register/start", json={"code": good}).status_code == 429
+    assert other.post("/api/auth/register/start", json={"code": good}).status_code == 200
     # every failure and each lock is logged, never with a code
     text = "\n".join(rec.getMessage() + str(rec.__dict__) for rec in caplog.records)
     assert "auth.locked" in text and good not in text and credentials.normalize(good) not in text
@@ -353,19 +353,54 @@ def test_wrong_codes_lock_the_codes_never_the_password(app):
     auth = app.state.auth
     clock = auth.store.clock = Clock()
     recovery = setup_password(app, client(app)).json()["recovery_codes"]
-    c = client(app)
+    c = client(app, address="198.51.100.8")
     for _ in range(store_mod.FREE_TRIES):
         r = c.post("/api/auth/register/start", json={"code": credentials.new_code()})
     assert r.status_code == 429 and r.json()["error"]["locked_until"] == clock.t + 6 * 3600
     assert r.json()["error"]["message"] == "Too many wrong codes. Code entry is locked."
     assert c.post("/api/auth/register/credential", json={
         "code": recovery[0], "kind": "pin", "secret": "04815162"}).status_code == 429
-    # the password still works, and its right answer leaves the code lock alone
+    # another address is not locked out of recovery codes
+    other = client(app, address="203.0.113.9")
+    assert other.post("/api/auth/register/start", json={"code": recovery[0]}).status_code == 200
+    # the password still works from the locked address, and leaves the code lock alone
     assert c.post("/api/auth/login", json={"method": "password", "secret": PASSWORD}
                   ).status_code == 200
     assert c.post("/api/auth/register/start", json={"code": recovery[0]}).status_code == 429
     clock.t = r.json()["error"]["locked_until"] + 1
     assert c.post("/api/auth/register/start", json={"code": recovery[0]}).status_code == 200
+
+
+def test_failed_registrations_rate_limit_per_address_apart_from_logins(app):
+    recovery = setup_password(app, client(app)).json()["recovery_codes"]
+    bad = client(app, address="198.51.100.21")
+    for _ in range(4):
+        assert bad.post("/api/auth/register/start",
+                        json={"code": credentials.new_code()}).status_code == 400
+    for _ in range(6):
+        assert bad.post("/api/auth/register/finish",
+                        json={"ceremony": "gone", "credential": {}}).status_code == 400
+    for path, payload in (
+        ("/api/auth/register/start", {"code": recovery[0]}),
+        ("/api/auth/register/finish", {"ceremony": "gone", "credential": {}}),
+        ("/api/auth/register/credential",
+         {"code": recovery[0], "kind": "pin", "secret": "04815162"}),
+    ):
+        r = bad.post(path, json=payload)
+        assert r.status_code == 429 and r.json()["error"]["code"] == "rate_limited", path
+    # another address still registers, and login from the rate-limited address still works
+    assert client(app, address="203.0.113.9").post(
+        "/api/auth/register/start", json={"code": recovery[0]}).status_code == 200
+    assert bad.post("/api/auth/login",
+                    json={"method": "password", "secret": PASSWORD}).status_code == 200
+    # conversely, login rate-limiting never blocks recovery-code registration
+    spam = client(app, address="198.51.100.22")
+    for _ in range(10):
+        assert login(spam, SoftPasskey()).status_code == 401
+    assert spam.post("/api/auth/login/start").status_code == 429
+    assert spam.post("/api/auth/register/credential",
+                     json={"code": recovery[1], "kind": "pin", "secret": "12345678"}
+                     ).status_code == 200
 
 
 def test_a_pin_is_exactly_eight_digits(app):
@@ -555,6 +590,57 @@ def test_adding_a_way_in_new_codes_and_a_token_need_a_proof_from_the_last_minute
     assert other.post("/api/auth/recovery-codes").status_code == 403
 
 
+@pytest.mark.anyio
+async def test_sensitive_routes_and_disabling_guard_need_a_fresh_proof(app, store):
+    import httpx
+    from celine.skills import build as build_registry
+    app.state.services.store = store
+    app.state.services.registry = build_registry(app.state.services)
+    auth = app.state.auth
+    clock = auth.store.clock = Clock()
+    code = auth.store.new_setup_code()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=ORIGIN,
+                                 headers={"origin": ORIGIN}) as c:
+        r = await c.post("/api/auth/register/credential",
+                         json={"code": code, "kind": "password", "secret": PASSWORD})
+        assert r.status_code == 200
+        added = (await c.post("/api/auth/credentials",
+                              json={"kind": "pin", "secret": "33334444"})).json()["id"]
+        cid = (await c.post("/api/conversations", json={})).json()["id"]
+
+        clock.t += store_mod.PROOF_SECONDS + 1
+        for r in (
+            await c.delete(f"/api/auth/credentials/{added}"),
+            await c.put("/api/guard/rules", json={"patrol": {"every_minutes": 5}}),
+            await c.put("/api/address", json={"origin": ORIGIN}),
+            await c.patch(f"/api/conversations/{cid}/settings", json={"guard": False}),
+            await c.post("/api/conversations", json={"guard": False}),
+        ):
+            assert r.status_code == 403 and r.json()["error"]["code"] == "proof_needed", r.text
+
+        # keeping Guard on or changing other chat settings needs no re-auth, and no chat was made
+        assert len((await c.get("/api/conversations")).json()["conversations"]) == 1
+        assert (await c.patch(f"/api/conversations/{cid}/settings",
+                              json={"thinking": "low"})).status_code == 200
+        assert (await c.patch(f"/api/conversations/{cid}/settings",
+                              json={"guard": True})).status_code == 200
+        assert (await c.patch(f"/api/conversations/{cid}/settings",
+                              json={"guard": None})).status_code == 200
+        assert (await c.post("/api/conversations",
+                             json={"thinking": "low", "guard": True})).status_code == 200
+
+        assert (await c.post("/api/auth/reauth",
+                             json={"method": "password", "secret": PASSWORD})).status_code == 200
+        assert (await c.put("/api/guard/rules",
+                            json={"patrol": {"every_minutes": 5}})).status_code == 200
+        assert (await c.put("/api/address", json={"origin": ORIGIN})).status_code == 200
+        r = await c.patch(f"/api/conversations/{cid}/settings", json={"guard": False})
+        assert r.status_code == 200 and r.json()["guard"] is False
+        r = await c.post("/api/conversations", json={"guard": False})
+        assert r.status_code == 200 and r.json()["settings"]["guard"] is False
+        assert (await c.delete(f"/api/auth/credentials/{added}")).status_code == 200
+
+
 def test_wrong_proofs_lock_like_wrong_logins(app):
     auth = app.state.auth
     auth.store.clock = Clock()
@@ -684,12 +770,19 @@ def test_sessions_from_before_keep_working_and_must_prove(tmp_path):
         conn.execute("INSERT INTO sessions (token_hash, credential_id, created_at, refreshed_at, "
                      "expires_at) VALUES (?, 1, 10, 20, ?)",
                      (store_mod.token_hash("a-token"), Clock.t + 86400))
+        conn.execute("INSERT INTO locks (kind, addr, failures, locked_until) "
+                     "VALUES ('code', '', 5, ?)", (Clock.t + 3600,))
+        conn.execute("INSERT INTO locks (kind, addr, failures, locked_until) "
+                     "VALUES ('secret', '198.51.100.7', 5, ?)", (Clock.t + 3600,))
     s = store_mod.AuthStore(db, clock=Clock())
     try:
         live = s.session("a-token")
         assert live is not None and live.id and live.user_agent == ""
         assert not s.proven(live)
         assert [(r.created_at, r.refreshed_at) for r in s.sessions()] == [(10, 20)]
+        # migration 0004 cleared the legacy empty-address code lock, keeping per-IP locks
+        assert s.attempt("code", "203.0.113.9")[1] == 1
+        assert s.attempt("secret", "198.51.100.7")[1] == 0
     finally:
         s.close()
 

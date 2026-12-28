@@ -26,6 +26,7 @@ import { Button, ConfirmDialog, ICON, coarse, isNarrow, isPhone, ListRow, Loadin
 import { guardApi, useFrozen } from './lib/guard'
 import { usePageName } from './lib/title'
 import { BAR, TITLE, VIEWS, Welcome, sectionHref, shownPlaces, type RailEntry } from './routes'
+import { ProveHost } from './views/settings/Prove'
 
 export function App() {
   return (
@@ -287,6 +288,7 @@ function Shell() {
       {/* the one tooltip layer: every title and data-tip in the app */}
       <TipLayer />
       <ToastHost />
+      <ProveHost />
       {/* the server is gone: one block over everything, until it is back */}
       <ServerDown />
     </div>

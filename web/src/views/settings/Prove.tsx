@@ -1,12 +1,13 @@
-/* Confirm access: adding a way to log in, new recovery codes and a new token need a proof
-   from the last minutes (server/celine/auth/routes.py). An action wrapped in `guard` that
-   the server answers with proof_needed opens this dialog (the login's own ways: a passkey,
-   the password, the PIN, whichever exist) and, once proved, runs once more; Cancel leaves
-   the server's sentence on the action. */
-import { useCallback, useState, type ReactNode } from 'react'
+/* Confirm access: sensitive actions (login methods, recovery codes, tokens, the app's
+   address, Bastet's rules, turning Guard off for a chat) need a proof from the last
+   minutes (server/celine/auth/routes.py). request() in lib/api.ts asks through
+   lib/prove.ts on 403 proof_needed; ProveHost opens this dialog (the login's own ways: a
+   passkey, the password, the PIN, whichever exist) and, once proved, request() retries. */
+import { useEffect, useState } from 'react'
 import { Fingerprint } from 'lucide-react'
-import { ApiError, authApi } from '../../lib/api'
-import { PROOF_NEEDED, securityApi } from '../../lib/passkey'
+import { authApi } from '../../lib/api'
+import { securityApi } from '../../lib/passkey'
+import { registerProveHandler } from '../../lib/prove'
 import { useAction } from '../../lib/useAction'
 import { useResource } from '../../lib/useResource'
 import { Button, Dialog, Field, InlineError, Input, LoadingRow, PinInput, Segmented } from '../../ui'
@@ -14,20 +15,17 @@ import { Button, Dialog, Field, InlineError, Input, LoadingRow, PinInput, Segmen
 const PIN_LENGTH = 8
 const WORD = { password: 'Password', pin: 'PIN' } as const
 
-export function useProof(): { guard: <T>(fn: () => Promise<T>) => Promise<T>; dialog: ReactNode } {
-  const [asking, setAsking] = useState<((proved: boolean) => void) | null>(null)
-  const guard = useCallback(async <T,>(fn: () => Promise<T>): Promise<T> => {
-    try {
-      return await fn()
-    } catch (e) {
-      if (!(e instanceof ApiError && e.code === PROOF_NEEDED)) throw e
-      const proved = await new Promise<boolean>(done => setAsking(() => done))
-      setAsking(null)
-      if (!proved) throw e
-      return await fn()
-    }
-  }, [])
-  return { guard, dialog: asking && <Prove onDone={asking} /> }
+export function ProveHost() {
+  const [asking, setAsking] = useState<{ resolve: (proved: boolean) => void } | null>(null)
+  useEffect(() => registerProveHandler(() => new Promise<boolean>(resolve => {
+    setAsking({ resolve })
+  })), [])
+  if (!asking) return null
+  const finish = (proved: boolean) => {
+    setAsking(null)
+    asking.resolve(proved)
+  }
+  return <Prove onDone={finish} />
 }
 
 function Prove({ onDone }: { onDone: (proved: boolean) => void }) {

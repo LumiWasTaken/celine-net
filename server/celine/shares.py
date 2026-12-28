@@ -19,14 +19,15 @@ is passive: nothing runs at it and nobody is told; the proxy and the lists compa
 the clock.
 
 A share is private unless it made it public: its page opens only for the user, logged in.
-/share/ passes the session gate and the origin check (the session cookie is SameSite=Strict
-and its page's own requests carry none), so the card opens GET /api/shares/<token>/open,
-behind the login, which sets the share's own cookie (`share`, HttpOnly, SameSite=Lax, the
-share's path, until its end) and redirects there. The Cookie header never reaches its box
-(nor a Set-Cookie of its own the browser). Why: its code runs on the app's origin, so every
-answer carries a CSP sandbox: the page gets an opaque origin and can never act as the user.
-That opaque origin makes its page's own requests cross-origin, hence
-Access-Control-Allow-Origin: * on every answer and the preflights answered here.
+/share/ passes the session gate and the origin check, because every answer carries a CSP
+sandbox that gives the page an opaque origin (`null`), so its module scripts, fetch calls,
+media range requests and WebSockets run cross-origin without credentials. The card opens
+GET /api/shares/<token>/open behind the login, which redirects 303 to
+/share/<token>.<secret>/...; every HTTP request, preflight and WebSocket on a private
+share checks `<secret>` in the path, or comes from its own browser box at
+/share/<token>/... by address. Public shares open at /share/<token>/... directly. DROP_IN
+strips Cookie on the way in and KEEP_OUT passes only plain content headers back, with
+Access-Control-Allow-Origin: * and preflights answered here.
 
 Shares are a feature of their own (settings/features.py, off until the user turns it on):
 off, its three share tools are not built and /share/ answers 404 for every share, even
@@ -49,7 +50,6 @@ import httpcore
 import httpx
 from fastapi import APIRouter, Request, WebSocket
 from fastapi.responses import RedirectResponse, Response, StreamingResponse
-from starlette.requests import cookie_parser
 from websockets.asyncio.client import connect as ws_connect
 
 from . import devices, keys, shellbox
@@ -69,7 +69,6 @@ CONNECT = shellbox.CONNECT          # seconds to reach the box
 # where its own browser reaches the app in the stack (docker-compose.yml): its browser box
 # sits on a network with the app, never with its shellbox
 INSIDE = "http://celine:8766"
-COOKIE = "share"                    # the user's key to a private share, on its path only
 PRIVATE_HOURS, PRIVATE_MAX = 24, 7 * 24     # how long a share runs: the default and the most
 PUBLIC_HOURS, PUBLIC_MAX = 2, 24
 ENDED_SHOWN = timedelta(days=1)     # its list names the shares that ended this long ago
@@ -111,10 +110,15 @@ def link(cfg, row: dict) -> str:
     return _origin(cfg) + page_path(row)
 
 
-def page_path(row: dict) -> str:
+def split_key(key: str) -> tuple[str, str]:
+    token, _, secret = key.partition(".")
+    return token, secret
+
+
+def page_path(row: dict, key: str | None = None) -> str:
     """The share's own address; a file share ends in its name."""
-    return f"{PREFIX}{row['token']}/" + (posixpath.basename(row["path"])
-                                         if row["path"] and not row["folder"] else "")
+    return f"{PREFIX}{key or row['token']}/" + (posixpath.basename(row["path"])
+                                                if row["path"] and not row["folder"] else "")
 
 
 def end_of(row: dict) -> str:
@@ -313,26 +317,24 @@ async def from_browser(cfg, client: str | None) -> bool:
     return client in {a[4][0] for a in got}
 
 
-def allowed(row: dict, headers, page: bool, browser: bool = False) -> bool:
-    """May this request reach a running share? A public one, anyone. A private one: the
-    user with its cookie, or its own browser box (from_browser). `page`: a GET of a
-    page (Sec-Fetch-Dest document, or no such header)."""
+def allowed(row: dict, secret: str, browser: bool = False) -> bool:
+    """May this request reach a running share? Public shares use /share/<token>/...
+    without a secret; private shares require `<token>.<secret>` in the path, or come from
+    its own browser box (`from_browser`) at /share/<token>/..."""
     if row["public"]:
+        return not secret
+    if secret and secrets.compare_digest(secret, row["secret"]):
         return True
-    got = cookie_parser(headers.get("cookie", "")).get(COOKIE)
-    if got and secrets.compare_digest(got, row["secret"]):
-        return True
-    if browser:
-        return True
-    # note: only a page needs the cookie. The agent's page's own requests come from its opaque
-    # origin, which sends no cookie at all with a module script or a fetch, so the token is
-    # their key: whoever has the token gets its scripts and its API with curl, never the
-    # page in a browser. A share on an origin of its own would key every request.
-    return not page
+    return bool(browser and not secret)
 
 
-def _is_page(method: str, headers) -> bool:
-    return method in ("GET", "HEAD") and headers.get("sec-fetch-dest", "document") == "document"
+async def _open_for(cfg, store, key: str, client: str | None) -> dict | None:
+    token, secret = split_key(key)
+    row = await get(store, token)
+    if not opens(cfg, row):
+        return None
+    browser = False if secret or row["public"] else await from_browser(cfg, client)
+    return row if allowed(row, secret, browser) else None
 
 
 def _said(r: httpx.Response) -> dict:
@@ -434,19 +436,20 @@ def _services(app):
     return s.cfg, s.store
 
 
-@router.get("/share/{token}", include_in_schema=False)
-async def bare(token: str) -> Response:
+@router.get("/share/{key}", include_in_schema=False)
+async def bare(request: Request, key: str) -> Response:
     """With the slash, so its relative links resolve under it."""
-    return RedirectResponse(f"{PREFIX}{token}/", 307)
-
-
-@router.api_route("/share/{token}/{rest:path}", methods=METHODS, include_in_schema=False)
-async def share(request: Request, token: str, rest: str) -> Response:
     cfg, store = _services(request.app)
-    row = await get(store, token)
-    if not opens(cfg, row) or \
-            not allowed(row, request.headers, _is_page(request.method, request.headers),
-                        await from_browser(cfg, request.client and request.client.host)):
+    if await _open_for(cfg, store, key, request.client and request.client.host) is None:
+        return _page(404, NOT_FOUND)
+    return RedirectResponse(f"{PREFIX}{key}/", 307)
+
+
+@router.api_route("/share/{key}/{rest:path}", methods=METHODS, include_in_schema=False)
+async def share(request: Request, key: str, rest: str) -> Response:
+    cfg, store = _services(request.app)
+    row = await _open_for(cfg, store, key, request.client and request.client.host)
+    if row is None:
         return _page(404, NOT_FOUND)
     if request.method == "OPTIONS" and "access-control-request-method" in request.headers:
         r = Response(status_code=204)
@@ -454,10 +457,10 @@ async def share(request: Request, token: str, rest: str) -> Response:
         return r
     if row["port"] is None:
         return await _file(request, cfg, store, row, rest)
-    return await _forward(request, cfg, store, row, rest)
+    return await _forward(request, cfg, store, row, key, rest)
 
 
-async def _forward(request: Request, cfg, store, row: dict, rest: str) -> Response:
+async def _forward(request: Request, cfg, store, row: dict, key: str, rest: str) -> Response:
     port = row["port"]
     got = await tunnel(cfg, port, row["device"])
     if got is None:
@@ -470,7 +473,7 @@ async def _forward(request: Request, cfg, store, row: dict, rest: str) -> Respon
     target = "/" + rest + (f"?{request.url.query}" if request.url.query else "")
     head = [(k, v) for k, v in request.headers.raw if k.lower() not in DROP_IN]
     head += [(b"host", f"localhost:{port}".encode()),
-             (b"x-forwarded-prefix", f"{PREFIX}{row['token']}".encode())]
+             (b"x-forwarded-prefix", f"{PREFIX}{key}".encode())]
     if "origin" in request.headers:      # its server sees its own origin, as from a tab
         head.append((b"origin", f"http://localhost:{port}".encode()))
     conn = httpcore.AsyncHTTP11Connection(httpcore.Origin(b"http", b"localhost", port),
@@ -545,21 +548,19 @@ async def _file(request: Request, cfg, store, row: dict, rest: str) -> Response:
     return out
 
 
-@router.websocket("/share/{token}/{rest:path}")
-async def share_socket(ws: WebSocket, token: str, rest: str) -> None:
+@router.websocket("/share/{key}/{rest:path}")
+async def share_socket(ws: WebSocket, key: str, rest: str) -> None:
     """A WebSocket to its server (a game, a dev server's live reload), message by
     message both ways until either side closes."""
     cfg, store = _services(ws.app)
-    row = await get(store, token)
-    got = await tunnel(cfg, row["port"], row["device"]) if opens(cfg, row) and row["port"] and \
-        allowed(row, ws.headers, False, await from_browser(cfg, ws.client and ws.client.host)) \
-        else None
+    row = await _open_for(cfg, store, key, ws.client and ws.client.host)
+    got = await tunnel(cfg, row["port"], row["device"]) if row and row["port"] else None
     if got is None:
         return await ws.close(1008)
     sock, reset = got
     if reset != row["reset"]:
         sock.close()
-        await end(store, token)
+        await end(store, row["token"])
         return await ws.close(1008)
     query = ws.scope.get("query_string", b"").decode()
     target = "/" + rest + (f"?{query}" if query else "")
@@ -617,18 +618,13 @@ async def share_one(request: Request, token: str) -> dict:
 
 @router.get("/api/shares/{token}/open", include_in_schema=False)
 async def share_open(request: Request, token: str) -> Response:
-    """Behind the login: the share's cookie, until its end, and on to its page."""
+    """Behind the login: redirects to the share's page with its key in the path."""
     cfg, store = _services(request.app)
     row = await get(store, token)
     if not opens(cfg, row):
         return _page(404, NOT_FOUND)
-    out = RedirectResponse(page_path(row), 303)
-    left = datetime.fromisoformat(row["ends_at"]) - clock()
-    # Lax: its page's links and a reload are top-level navigations from its opaque origin
-    out.set_cookie(COOKIE, row["secret"], max_age=max(1, int(left.total_seconds())),
-                   path=f"{PREFIX}{token}/", httponly=True, samesite="lax",
-                   secure=_origin(cfg).startswith("https:"))
-    return out
+    key = row["token"] if row["public"] else f"{row['token']}.{row['secret']}"
+    return RedirectResponse(page_path(row, key), 303)
 
 
 @router.post("/api/shares/{token}/stop")

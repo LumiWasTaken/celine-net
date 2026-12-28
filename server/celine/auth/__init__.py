@@ -124,6 +124,22 @@ class Ceremony:
     session: bytes | None = None          # adding a passkey: the session's token hash
 
 
+def _limited(buckets: dict[str, deque[float]], client: str, now: float) -> bool:
+    q = buckets.get(client)
+    while q and now - q[0] > LOGIN_WINDOW:
+        q.popleft()
+    if q is not None and not q:
+        del buckets[client]
+    return q is not None and len(q) >= LOGIN_MAX_FAILURES
+
+
+def _failed(buckets: dict[str, deque[float]], client: str, now: float) -> None:
+    buckets.setdefault(client, deque()).append(now)
+    if len(buckets) > 10_000:      # forget addresses whose window ended
+        for k in [k for k, q in buckets.items() if now - q[-1] > LOGIN_WINDOW]:
+            del buckets[k]
+
+
 @dataclass
 class Auth:
     store: AuthStore
@@ -134,6 +150,8 @@ class Auth:
     user_name: str = "owner"
     ceremonies: OrderedDict[str, Ceremony] = field(default_factory=OrderedDict)
     login_failures: dict[str, deque[float]] = field(
+        default_factory=lambda: defaultdict(deque))
+    register_failures: dict[str, deque[float]] = field(
         default_factory=lambda: defaultdict(deque))
 
     @classmethod
@@ -169,22 +187,19 @@ class Auth:
             return None
         return c
 
-    # ---- failed logins, per client address -----------------------------------
-    def login_limited(self, client: str) -> bool:
-        now = time.monotonic()
-        q = self.login_failures.get(client)
-        while q and now - q[0] > LOGIN_WINDOW:
-            q.popleft()
-        if q is not None and not q:
-            del self.login_failures[client]
-        return q is not None and len(q) >= LOGIN_MAX_FAILURES
+    # ---- failed logins and registrations, per client address, kept apart -------------
+    def login_limited(self, client: str, now: float | None = None) -> bool:
+        return _limited(self.login_failures, client, time.monotonic() if now is None else now)
 
-    def login_failed(self, client: str) -> None:
-        now = time.monotonic()
-        self.login_failures[client].append(now)
-        if len(self.login_failures) > 10_000:      # forget addresses whose window ended
-            for k in [k for k, q in self.login_failures.items() if now - q[-1] > LOGIN_WINDOW]:
-                del self.login_failures[k]
+    def login_failed(self, client: str, now: float | None = None) -> None:
+        _failed(self.login_failures, client, time.monotonic() if now is None else now)
+
+    def register_limited(self, client: str, now: float | None = None) -> bool:
+        return _limited(self.register_failures, client,
+                        time.monotonic() if now is None else now)
+
+    def register_failed(self, client: str, now: float | None = None) -> None:
+        _failed(self.register_failures, client, time.monotonic() if now is None else now)
 
     # ---- the setup code ---------------------------------------------------------------
     @property

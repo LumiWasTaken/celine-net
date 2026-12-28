@@ -22,11 +22,12 @@ _SECRETS: list[str] = []
 _BYTES: list[bytes] = []
 _BY_SOURCE: dict[str, list[str]] = {}
 
-_PATTERNS = [
-    re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"),
-    re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}"),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"),
-    re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "****"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{16,}"), "****"),
+    (re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"), "****"),
+    (re.compile(r"\bxox[abprs]-[A-Za-z0-9-]{10,}"), "****"),
+    (re.compile(r"(/share/[a-z0-9]{24})\.[A-Za-z0-9_-]+"), r"\1.****"),
 ]
 
 
@@ -85,8 +86,8 @@ def redact(text: str) -> str:
     if not text:
         return text
     text = mask(text)
-    for pat in _PATTERNS:
-        text = pat.sub("****", text)
+    for pat, repl in _PATTERNS:
+        text = pat.sub(repl, text)
     return text
 
 
@@ -357,13 +358,15 @@ def install_error_handler(app) -> None:
         return JSONResponse({"error": {"code": code, "message": str(exc.detail)}},
                             status_code=exc.status_code, headers=exc.headers)
 
-    # a bug: logged with its trace, and the page gets the shape it reads, never plain text
+    # a bug: logged with its trace, and the page gets one plain message in the shape it reads
     @app.exception_handler(Exception)
     async def _crash(request: Request, exc: Exception):
-        log.error("unhandled error", exc_info=exc,
-                  extra={"event": "http.unhandled", "path": request.url.path})
-        return JSONResponse({"error": {"code": "internal", "message": redact(
-            f"The server failed: {type(exc).__name__}: {exc}")}}, status_code=500)
+        path = redact(request.url.path)
+        log.error("Unhandled error on %s %s", request.method, path, exc_info=exc,
+                  extra={"event": "http.unhandled", "path": path})
+        return JSONResponse({"error": {"code": "internal",
+                                       "message": "The server failed with an internal error."}},
+                            status_code=500)
 
     # JSON nested deeper than Python's recursion limit
     @app.exception_handler(RecursionError)

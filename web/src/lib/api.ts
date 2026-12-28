@@ -1,6 +1,7 @@
 import type { GuardBanner } from './guard'
 import type { Agent } from './agent'
 import { reportApi } from './health'
+import { PROOF_NEEDED, askProof } from './prove'
 import type { Approval, ConversationSettings, Feature } from './settingsApi'
 import type { Kind } from './intercom'
 import type { BulkResult } from '../ui'
@@ -123,7 +124,7 @@ let leaving = false
 addEventListener('pagehide', () => { leaving = true })
 addEventListener('pageshow', () => { leaving = false })
 
-export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function send<T>(path: string, init?: RequestInit): Promise<T> {
   let res: Response
   const form = init?.body instanceof FormData
   try {
@@ -137,6 +138,17 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return settle(0, '')
   }
   return settle(res.status, await res.text().catch(() => ''))
+}
+
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  try {
+    return await send<T>(path, init)
+  } catch (e) {
+    if (e instanceof ApiError && e.code === PROOF_NEEDED && !leaving && !path.startsWith('/auth/reauth')) {
+      if (await askProof()) return send<T>(path, init)
+    }
+    throw e
+  }
 }
 
 /* An answer that streams as lines of JSON (POST /text-drafts): each line to `onLine` as it

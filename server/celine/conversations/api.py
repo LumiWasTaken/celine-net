@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .. import attachments as attachments_mod, homes
 from ..api.cursor import page_cursor, read_cursor
-from ..api.deps import cfg_of, json_body, settings_of, store_of
+from ..api.deps import cfg_of, json_body, proven, settings_of, store_of
 from ..settings import conversations as conv
 from ..errors import Busy, CelineError, NotFound
 from ..turns import store as turns
@@ -63,6 +63,8 @@ async def create_conversation(request: Request) -> dict:
     if body and settings is None:
         raise CelineError("unavailable", "Settings are not loaded.", 503)
     clean = conv.validate(settings, request.app.state.services.registry, body)
+    if clean.get("guard") is False:
+        proven(request)
     db = store_of(request)
     cid = await store.create(db, title)
     if clean:
@@ -534,6 +536,8 @@ async def patch_conversation_settings(request: Request, cid: str) -> dict:
     "shell": null}}. A key left out stays; null goes back to the default. Idempotent."""
     body = await json_body(request)
     clean = conv.validate(settings_of(request), request.app.state.services.registry, body)
+    if clean.get("guard") is False:
+        proven(request)
     db = store_of(request)
     before = settings_of(request).chat_chain(cid)[:1]
     if not await conv.apply(db, cid, clean):

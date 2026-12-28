@@ -5,13 +5,13 @@ Its own SQLite file (mode 600) with its own migrations (auth/migrations, tracked
 the file's user_version), apart from the chat data. One connection, guarded by a lock:
 the calls are short, and the slow scrypt checks happen outside it (credentials.py).
 
-The locks: wrong tries count per kind, "code" for setup and recovery codes and
-"secret" for passwords and PINs. FREE_TRIES wrong ones lock that kind for 6 hours,
-each further one doubles the lock up to 30 days, and a right one clears the count.
-While a kind is locked even its right secret is refused. "code" is one lock for every
-address; "secret" counts per client address, so nobody can lock the owner's password
-or PIN out from elsewhere. The other kind is not touched, so a password typo never locks the recovery codes and a
-wrong code never locks the password.
+The locks: wrong tries count per (kind, addr), "code" for setup and recovery codes and
+"secret" for passwords and PINs, so nobody can lock the owner's codes, password or PIN
+out from elsewhere. FREE_TRIES wrong ones lock that kind for that client address for
+6 hours, each further one doubles the lock up to 30 days, and a right one clears the
+count. While a kind is locked there even its right secret is refused. The other kind is
+not touched, so a password typo leaves the recovery codes open and a wrong code leaves
+the password open.
 """
 from __future__ import annotations
 
@@ -280,7 +280,7 @@ class AuthStore:
         succeeded() clears the count. Returns (locked_until, failures): failures 0
         refuses the try (locked until then); with failures > 0 the try goes ahead and
         locked_until is the lock it starts if the secret is wrong (0: none). `addr`: the
-        client address for "secret", "" for "code" (one lock for all)."""
+        client address."""
         now = self.clock()
         with self._lock:
             row = self._db.execute("SELECT failures, locked_until FROM locks WHERE kind = ? AND addr = ?",

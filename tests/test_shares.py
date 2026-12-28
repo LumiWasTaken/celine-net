@@ -1,8 +1,9 @@
 """Shares (server/celine/shares.py): the real shellboxd's /forward and /file in a temp
 home on a local port, its servers on loopback ports, the app built with its login on: a
-private share's page opens only with the cookie its open route gives the owner, a public
-one for anyone; no cookie reaches its box; it always comes sandboxed; it ends at its time
-on a fixed clock, with nothing told."""
+private share opens only with the `<token>.<secret>` path its open route gives the owner
+(or from its own browser box by address), a public one at `<token>` for anyone; no cookie
+reaches its box; it always comes sandboxed; it ends at its time on a fixed clock, with
+nothing told."""
 from __future__ import annotations
 
 import getpass
@@ -195,8 +196,14 @@ def test_a_port_needs_no_session_and_never_sees_the_cookie(app, web, monkeypatch
 
 
 def test_a_websocket_echoes_both_ways(app, echo):
-    t = make(app, port=echo)["token"]
-    with TestClient(app).websocket_connect(f"/share/{t}/live?id=1") as ws:
+    row = make(app, port=echo)
+    t, s = row["token"], row["secret"]
+    c = TestClient(app)
+    for bad in (f"/share/{t}/live?id=1", f"/share/{t}.wrong/live?id=1"):
+        with pytest.raises(WebSocketDisconnect) as e, c.websocket_connect(bad):
+            pass
+        assert e.value.code == 1008
+    with c.websocket_connect(f"/share/{t}.{s}/live?id=1", headers={"origin": "null"}) as ws:
         ws.send_text("hello")
         assert ws.receive_text() == "hello"
         ws.send_bytes(b"\x00\x01")
@@ -273,39 +280,74 @@ def test_a_down_port_an_unknown_token_an_end_and_a_reset(app, box, web):
     assert {"type": "share.updated", "token": again["token"]} in s.store.events
 
 
-def test_a_private_share_opens_only_for_the_owner_and_never_passes_a_cookie(app, web, clock):
+def test_a_private_share_opens_only_for_the_owner_and_never_passes_a_cookie(
+        app, box, web, clock):
     row = make(app, port=web)
-    t = row["token"]
+    t, s = row["token"], row["secret"]
+    assert shares.page_path(row) == f"/share/{t}/"
     assert row["ends_at"] == "2026-10-25T12:00:00.000+00:00"           # 24 hours
     anon = TestClient(app, base_url="http://localhost:8766")
     r = anon.get(f"/share/{t}/")
     assert r.status_code == 404 and "Not found" in r.text
     sandboxed(r)
+    assert anon.get(f"/share/{t}", follow_redirects=False).status_code == 404
+    assert anon.get(f"/share/{t}.wrong/").status_code == 404
+    assert anon.get(f"/share/{t}/app.js", headers={"sec-fetch-dest": "script"}).status_code == 404
+    assert anon.post(f"/share/{t}/save", content=b"hi").status_code == 404
+    assert anon.options(f"/share/{t}/save",
+                        headers={"access-control-request-method": "POST"}).status_code == 404
     assert anon.get(f"/api/shares/{t}/open").status_code == 404        # the login gate
-    anon.cookies.set(shares.COOKIE, "guess")
-    assert anon.get(f"/share/{t}/").status_code == 404
-    # its page's own requests (a module script, a fetch) carry no cookie: the token keys them
-    assert anon.get(f"/share/{t}/app.js", headers={"sec-fetch-dest": "script"}).status_code == 200
 
     me = owner(app)
     r = me.get(f"/api/shares/{t}/open", follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"] == f"/share/{t}/"
-    cookie = r.headers["set-cookie"]
-    for part in (f"{shares.COOKIE}={row['secret']}", f"Path=/share/{t}/", "HttpOnly",
-                 "SameSite=lax", "Max-Age=86400"):
-        assert part in cookie, cookie
-    r = me.get(f"/share/{t}/a", headers={"sec-fetch-dest": "document"})
+    assert r.status_code == 303 and r.headers["location"] == f"/share/{t}.{s}/"
+    assert "set-cookie" not in r.headers
+
+    # opaque-origin tab requests carry Origin: null and zero cookies
+    tab = TestClient(app, base_url="http://localhost:8766")
+    r = tab.get(f"/share/{t}.{s}", follow_redirects=False)
+    assert r.status_code == 307 and r.headers["location"] == f"/share/{t}.{s}/"
+    r = tab.get(f"/share/{t}.{s}/a", headers={"origin": "null", "sec-fetch-dest": "script"})
     assert r.status_code == 200, r.text
-    assert r.json()["cookie"] is None                    # neither its own nor the session
+    assert r.json()["cookie"] is None
+    assert r.json()["prefix"] == f"/share/{t}.{s}"
     sandboxed(r)
+    r = tab.post(f"/share/{t}.{s}/save", content=b"saved", headers={"origin": "null"})
+    assert r.status_code == 200 and r.content == b"saved"
+    r = tab.options(f"/share/{t}.{s}/save",
+                    headers={"origin": "null", "access-control-request-method": "POST"})
+    assert r.status_code == 204 and r.headers["access-control-allow-methods"] == "*"
+    assert me.get(f"/share/{t}.{s}/a").json()["cookie"] is None        # session stripped too
+
+    # private file share: range GET works over capability URL, bare token stays in page_path
+    data = bytes(range(128))
+    (box.home / "private.bin").write_bytes(data)
+    frow = make(app, path="~/private.bin")
+    ft, fs = frow["token"], frow["secret"]
+    assert shares.page_path(frow) == f"/share/{ft}/private.bin"
+    r = me.get(f"/api/shares/{ft}/open", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/share/{ft}.{fs}/private.bin"
+    assert "set-cookie" not in r.headers
+    assert tab.get(f"/share/{ft}/private.bin", headers={"range": "bytes=10-19"}).status_code == 404
+    r = tab.get(f"/share/{ft}.{fs}/private.bin",
+                headers={"origin": "null", "range": "bytes=10-19"})
+    assert r.status_code == 206 and r.content == data[10:20]
 
 
 def test_a_public_share_opens_without_a_login(app, web, clock):
     row = make(app, port=web, public=True)
+    t = row["token"]
     assert row["ends_at"] == "2026-10-24T14:00:00.000+00:00"           # 2 hours
-    r = TestClient(app, base_url="http://localhost:8766").get(f"/share/{row['token']}/x")
-    assert r.status_code == 200 and r.json()["path"] == "/x"
-    assert owner(app).get(f"/api/shares/{row['token']}").json()["public"] is True
+    c = TestClient(app, base_url="http://localhost:8766")
+    r = c.get(f"/share/{t}/x")
+    assert r.status_code == 200 and r.json()["path"] == "/x" and r.json()["prefix"] == f"/share/{t}"
+    assert c.get(f"/share/{t}.{row['secret']}/x").status_code == 404
+    assert c.get(f"/share/{t}.anything/x").status_code == 404
+    me = owner(app)
+    r = me.get(f"/api/shares/{t}/open", follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"] == f"/share/{t}/"
+    assert "set-cookie" not in r.headers
+    assert me.get(f"/api/shares/{t}").json()["public"] is True
 
 
 def test_a_share_ends_at_its_time_and_nobody_is_told(app, web, clock):
@@ -318,7 +360,7 @@ def test_a_share_ends_at_its_time_and_nobody_is_told(app, web, clock):
     told = list(s.store.events)
 
     clock.t += timedelta(hours=24)
-    assert me.get(f"/share/{t}/").status_code == 404                   # the cookie too
+    assert me.get(f"/share/{t}.{row['secret']}/").status_code == 404
     assert me.get(f"/api/shares/{t}/open").status_code == 404
     got = me.get(f"/api/shares/{t}").json()
     assert got["state"] == "ended" and got["ends_at"] == row["ends_at"]
@@ -337,14 +379,15 @@ def test_a_share_ends_at_its_time_and_nobody_is_told(app, web, clock):
 
 def test_the_owner_stops_a_share_for_both_sides(app, web, clock):
     s = app.state.services
-    t = make(app, port=web)["token"]
+    row = make(app, port=web)
+    t = row["token"]
     me = owner(app)
     me.get(f"/api/shares/{t}/open")
     stop = {"origin": "http://localhost:8766"}
     r = me.post(f"/api/shares/{t}/stop", headers=stop)
     assert r.status_code == 200 and r.json()["state"] == "ended"
     assert {"type": "share.updated", "token": t} in s.store.events
-    assert me.get(f"/share/{t}/").status_code == 404
+    assert me.get(f"/share/{t}.{row['secret']}/").status_code == 404
     assert me.post(f"/api/shares/{t}/stop", headers=stop).json()["state"] == "ended"
     assert me.post("/api/shares/" + "a" * 24 + "/stop", headers=stop).status_code == 404
     shell = Shell(s.cfg)

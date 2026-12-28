@@ -7,10 +7,10 @@ from __future__ import annotations
 
 import copy
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 
 from .. import reload
-from ..api.deps import cfg_of, etag, json_body, person_only, services_of, settings_of
+from ..api.deps import cfg_of, etag, json_body, person_only, proven, services_of, settings_of
 from ..errors import CelineError, NotFound
 from ..settings import files, write
 from ..settings.files import Invalid, version
@@ -191,7 +191,7 @@ async def get_guard_rules(request: Request, response: Response) -> dict:
     return view
 
 
-@router.put("/guard/rules")
+@router.put("/guard/rules", dependencies=[Depends(proven)])
 async def put_guard_rules(request: Request, response: Response,
                           if_match: str | None = Header(default=None)) -> dict:
     """The tables to change, merged into the saved rules: {"chain": {provider, model}}

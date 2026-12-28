@@ -33,3 +33,9 @@ def test_the_log_formatter_redacts_message_and_extras():
                             None, None)
     rec.__dict__["header"] = f"Bearer {CANARY}"
     assert CANARY not in JsonFormatter().format(rec)
+
+
+def test_private_share_capability_urls_are_redacted():
+    tok = "a" * 24
+    assert redact(f"GET /share/{tok}.Secret_Token-123/app.js") == f"GET /share/{tok}.****/app.js"
+    assert redact(f"GET /share/{tok}/app.js") == f"GET /share/{tok}/app.js"

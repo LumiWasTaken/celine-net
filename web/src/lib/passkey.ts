@@ -87,9 +87,6 @@ export interface NamedToken { id: number; name: string; created_at: string }
     in and when it was last seen (the server's seconds; to the hour) */
 export interface LoginSession { id: number; label: string; created_at: number; last_seen_at: number; this_session: boolean }
 
-/** the server's code when an action needs Confirm access first (auth/routes.py) */
-export const PROOF_NEEDED = 'proof_needed'
-
 export const securityApi = {
   credentials: () => request<{ credentials: Credential[] }>('/auth/credentials'),
   /** a password (at least 10 characters) or a PIN (8 digits); the server's sentence says what is wrong */

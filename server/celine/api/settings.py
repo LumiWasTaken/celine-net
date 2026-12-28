@@ -20,7 +20,7 @@ import asyncio
 import copy
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Header, Request, Response
+from fastapi import APIRouter, Depends, Header, Request, Response
 
 from .. import reload, saves
 from ..config import build as config_build
@@ -32,7 +32,7 @@ from ..settings import secrets as secrets_mod
 from ..settings.files import Invalid, version
 from ..settings import agent_models
 from ..settings.registry import OPTION_WORDS, PROVIDERS_HELP, ROLES, key_state, validate_model
-from .deps import cfg_of, etag, json_body, person_only, services_of, settings_of
+from .deps import cfg_of, etag, json_body, person_only, proven, services_of, settings_of
 
 router = APIRouter(prefix="/api")
 
@@ -459,7 +459,7 @@ async def get_address(request: Request, response: Response) -> dict:
     return _address(request, response)
 
 
-@router.put("/address")
+@router.put("/address", dependencies=[Depends(proven)])
 async def put_address(request: Request, response: Response,
                       if_match: str | None = Header(default=None)) -> dict:
     """{"origin": "https://celine.example.net"}; "" forgets it (the next login learns it)."""

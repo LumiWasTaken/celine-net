@@ -1151,15 +1151,13 @@ Shares (`shares.py`, the `shell` skill's `share(title, port | path, public, hour
 home (or of one of its devices, `device`), opened by you at `/share/<token>/` (table `shares`; the 24-character token is its id).
 A port goes through shellboxd's `GET /forward` (a raw tunnel to `localhost:<port>` in its
 box), HTTP and WebSocket, streamed; a path through `GET /file` with its content type and
-byte ranges. A share is private unless it made it public: `/share/` passes the session gate
-and the origin check, so the card opens `GET /api/shares/<token>/open` behind the login,
-which sets the share's cookie (`share`, HttpOnly, SameSite=Lax, path `/share/<token>/`, until
-its end; Secure with an https public origin) and redirects there; a page load (a GET with
-`Sec-Fetch-Dest: document`, or none) of a private share without that cookie is 404, and so
-is everything after its end. The agent's own browser, at the app's service name, needs no cookie.
-The agent's page's own requests come from its opaque origin, which sends no cookie with a module
-script or a fetch, so only a page load asks for it. `/share/` drops the Cookie header and its
-Set-Cookie, and every answer carries `Content-Security-Policy: sandbox ...` (no
+byte ranges. A share is private unless it made it public: `/share/` passes the session gate and the
+origin check, so the card opens `GET /api/shares/<token>/open` behind the login, which
+redirects `303` to `/share/<token>.<secret>/...`; every HTTP request, preflight and
+WebSocket on a private share checks `<secret>` in the path, and everything after its end
+is 404. The agent's own browser, at the app's service name (`from_browser`), reaches
+`/share/<token>/...` by address. `/share/` drops the Cookie header and its Set-Cookie,
+and every answer carries `Content-Security-Policy: sandbox ...` (opaque origin, no
 `allow-same-origin`) and `Access-Control-Allow-Origin: *`. Every share has an end time
 (`ends_at`: 24 hours by default, at most 168; public 2, at most 24); the end is passive, no
 job and no event: the proxy and the lists compare it with the clock. A share also ends with
