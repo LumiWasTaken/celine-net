@@ -460,6 +460,7 @@ class Scheduler:
     def __init__(self, app, clock=None):
         self.app = app
         self.now = clock or (lambda: datetime.now(timezone.utc))
+        self._gen = 0
         self._wake = anyio.Event()
         self._tg = None
         self.current: str | None = None      # the run that runs, by id
@@ -477,7 +478,9 @@ class Scheduler:
         return getattr(self.app.cfg, "schedules", None) or {}
 
     def wake(self) -> None:
-        self._wake.set()
+        self._gen += 1
+        old, self._wake = self._wake, anyio.Event()
+        old.set()
 
     async def run(self, tg) -> None:
         self._tg = tg
@@ -513,25 +516,28 @@ class Scheduler:
 
     async def _loop(self) -> None:
         while True:
+            seen = self._gen
             try:
                 await self.tick()
             except Exception:
                 log.exception("scheduler tick failed", extra={"event": "schedules.tick_failed"})
-            await self._sleep()
+            await self._sleep(seen)
 
-    async def _sleep(self) -> None:
+    async def _sleep(self, seen: int | None = None) -> None:
+        wake = self._wake
         router = getattr(self.app.llm, "router", None)
         wait = self.until_next()
+        if seen is not None and self._gen != seen:
+            return
         async with anyio.create_task_group() as tg:
             async def first(fn) -> None:
                 await fn()
                 tg.cancel_scope.cancel()
-            tg.start_soon(first, self._wake.wait)
+            tg.start_soon(first, wake.wait)
             if router is not None:
                 tg.start_soon(first, lambda: router.wait_change(wait))
             else:
                 tg.start_soon(first, lambda: anyio.sleep(wait))
-        self._wake = anyio.Event()
 
     def until_next(self) -> float:
         """Seconds to the next slot of a schedule that is on, or to the running run's

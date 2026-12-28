@@ -107,14 +107,26 @@ class Tasks:
         self._jobs: dict[tuple[str, str], Job] = {}
         self._lock = threading.Lock()
         self.loop: Any = None
+        self._stopped = False
 
     def bind(self, loop: Any) -> None:
         """The server's event loop. The bus is not thread safe, so task threads hand
         their events to the loop instead of publishing directly."""
+        self._stopped = False
         self.loop = loop
+
+    def stop_all(self) -> None:
+        """Stop active task threads and detach the loop at shutdown."""
+        self._stopped = True
+        self.loop = None
+        with self._lock:
+            for t in self._tasks.values():
+                t.cancel.set()
 
     def emit(self, ev: dict[str, Any]) -> None:
         """Publish an event from any thread (on the server's loop when there is one)."""
+        if self._stopped:
+            return
         try:
             if self.loop is not None:
                 self.loop.call_soon_threadsafe(self._publish, ev)

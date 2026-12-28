@@ -20,7 +20,7 @@ plan with each step's state, each sub-agent with its latest report, and the newe
 messages between it and {{username}}: what it asked, what they answered, what still
 waits for them. Its transcript: past_conversations__read(conversation="<its name>").
 
-missions__start(brief) starts a mission of your own, from anywhere but a sub-agent: it
+missions__start(brief) starts a mission of your own, from a chat or a background task: it
 takes what {{username}}'s form takes (name, model, time_limit, min_time, check_in,
 report_to) and runs in a conversation of its own, its brief from you. A cloud model you
 pick yourself asks {{username}} first.

@@ -435,3 +435,31 @@ async def test_an_edited_reply_sends_no_thinking(store, monkeypatch):
     assert not any("thinking" in m for m in built.messages)
     body = b.request_body(built.messages, [])
     assert not [x for m in body["messages"] for x in m["content"] if "thinking" in x["type"]]
+
+
+async def test_truncated_or_empty_stream_without_message_stop_raises_backend_error(
+        monkeypatch):
+    """Clean HTTP EOF before message_stop (mid-text, mid-tool JSON, or empty 200 stream)
+    raises BackendError."""
+    expected = "Anthropic at api.anthropic.com closed the stream before finishing the reply."
+
+    b_text, _ = backend(monkeypatch, streamed(
+        start(), block(0, "text", text=""), delta(0, "text_delta", text="half of a")))
+    seen_text = []
+    with pytest.raises(BackendError) as exc_text:
+        async for ev in b_text.stream([{"role": "user", "content": "hi"}], []):
+            seen_text.append(ev)
+    assert seen_text == [TextDelta("half of a")]
+    assert str(exc_text.value) == expected
+
+    b_tool, _ = backend(monkeypatch, streamed(
+        start(), block(0, "tool_use", id="toolu_1", name="search", input={}),
+        delta(0, "input_json_delta", partial_json='{"q": "unclosed')))
+    with pytest.raises(BackendError) as exc_tool:
+        await run(b_tool)
+    assert str(exc_tool.value) == expected
+
+    b_empty, _ = backend(monkeypatch, streamed())
+    with pytest.raises(BackendError) as exc_empty:
+        await run(b_empty)
+    assert str(exc_empty.value) == expected

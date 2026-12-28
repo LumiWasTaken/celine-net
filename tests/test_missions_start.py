@@ -46,14 +46,78 @@ async def test_the_agent_starts_a_mission_with_what_the_form_takes(store):
     assert (await skill.start(ctx, brief=" ")).is_error
 
 
-async def test_start_is_offered_everywhere_but_in_a_sub_agent(store):
+async def test_start_is_offered_in_chat_and_background_only(store):
     skill = _skill(store, load())
+    assert await skill.offered_in(None, "any") == {"list", "read", "start"}
     chat = await conversations.create(store, "Plans")
+    bg = await conversations.for_trigger(store, "run:r1", "Nightly")
     sub = await conversations.create(store, "Helper")
     await store.write(lambda c: c.execute(
         "UPDATE conversations SET agent_of=? WHERE id=?", (chat, sub)))
+    agent_kind = await conversations.create(store, "AgentKind", kind="agent")
+    mission_kind = await conversations.create(store, "KindOnly", kind="mission")
+    mission_row = await conversations.create(store, "RowOnChat", kind="chat")
+    await missions.create(store, mission_row, {"name": "RowOnChat", "terminal": "row",
+                                               "brief": "b"})
+
     assert await skill.offered_in(store, chat) == {"list", "read", "start"}
+    assert await skill.offered_in(store, bg) == {"list", "read", "start"}
     assert await skill.offered_in(store, sub) == {"list", "read"}
+    assert await skill.offered_in(store, agent_kind) == {"list", "read"}
+    assert await skill.offered_in(store, mission_kind) == {"list", "read", "update", "wait"}
+    assert await skill.offered_in(store, mission_row) == {"list", "read", "update", "wait"}
+
+
+async def test_nested_missions_start_is_refused_before_cloud_approval_and_in_api(
+        tmp_path, monkeypatch, store):
+    from celine.errors import CelineError
+    from celine.missions import api as missions_api
+    from settings_fixtures import PROVIDERS, ROLES, scratch
+    scratch(tmp_path, monkeypatch, providers={**PROVIDERS, "or": {
+        "kind": "openai", "label": "Far", "base_url": "https://api.example.com/v1",
+        "models": {"glm": {"label": "GLM", "caps": ["chat", "tools"]}}}},
+        roles={**ROLES, "tasks": {"chain": ["main/big"]}})
+    cfg = load()
+    asked = []
+
+    class Approvals:
+        async def ask(self, *a, **kw):
+            asked.append((a, kw))
+            return None
+
+    skill = Missions(cfg)
+    services = Services(store=store, cfg=cfg, intercom=Intercom(store), approvals=Approvals())
+    skill.app = services
+
+    chat = await conversations.create(store, "Chat")
+    mission_cid = await conversations.create(store, "Mission", kind="mission")
+    await missions.create(store, mission_cid, {"name": "Mission", "terminal": "m",
+                                               "brief": "top"})
+    sub_cid = await conversations.create(store, "Sub", agent_of=mission_cid,
+                                         agent_name="scout", kind="agent")
+
+    out_m = await skill.start(ToolContext(mission_cid, "t", "k", store, cfg, None),
+                              brief="Nested mission.", model="or/glm")
+    assert out_m.is_error and "cannot be called from inside a mission" in out_m.content
+    assert "sub_agents__start" in out_m.content
+
+    out_s = await skill.start(ToolContext(sub_cid, "t", "k", store, cfg, None),
+                              brief="Sub mission.", model="or/glm")
+    assert out_s.is_error and out_s.content == "missions__start cannot be called from a sub-agent."
+    assert asked == [], "refused before ask_cloud opens an approval card"
+
+    for caller in (mission_cid, sub_cid):
+        with pytest.raises(CelineError) as exc:
+            await missions_api.start(services, missions_api.MissionIn(brief="Nested."),
+                                     by=caller)
+        assert (exc.value.status, exc.value.code) == (409, "refused")
+
+    # Owner UI (by=None) and normal chat (by=chat) succeed
+    c_ui = await missions_api.start(services, missions_api.MissionIn(brief="From UI."),
+                                    by=None)
+    c_chat = await missions_api.start(services, missions_api.MissionIn(brief="From chat."),
+                                      by=chat)
+    assert c_ui and c_chat
 
 
 async def test_done_before_the_minimum_time_takes_force(store, clock, monkeypatch):

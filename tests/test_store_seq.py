@@ -146,3 +146,47 @@ async def test_write_soon_from_a_thread_lands(store):
         "INSERT INTO kv(k, v) VALUES('soon', '1')")))
     await store.write(lambda c: None)
     assert await store.kv_get("soon") == "1"
+
+
+async def test_read_after_aclose_raises_store_is_not_running_and_default_bus_works(db_path):
+    """Store(db_path) creates its own EventBus when bus is omitted, and Store.read()
+    raises RuntimeError when unstarted or closed without leaking _idle connections."""
+    import threading
+    from celine.core.bus import EventBus
+    from celine.core.store import Store
+
+    unstarted = Store(db_path)
+    assert isinstance(unstarted.bus, EventBus)
+    with pytest.raises(RuntimeError, match="store is not running"):
+        await unstarted.read(lambda c: 1)
+
+    async with anyio.create_task_group() as tg:
+        s = Store(db_path)
+        assert isinstance(s.bus, EventBus)
+        await s.start(tg)
+        tx, rx = s.bus.subscribe("global")
+        cid = await conversations.create(s, "default-bus")
+        ev = rx.receive_nowait()
+        assert ev["type"] == "conversation.created" and ev["id"] == cid
+        s.bus.unsubscribe("global", tx)
+        tx.close()
+        rx.close()
+
+        in_read = threading.Event()
+        finish_read = threading.Event()
+
+        async def racing_read() -> None:
+            def fn(c):
+                in_read.set()
+                finish_read.wait(2)
+                return c.execute("SELECT 1").fetchone()[0]
+            assert await s.read(fn) == 1
+
+        tg.start_soon(racing_read)
+        await anyio.to_thread.run_sync(in_read.wait)
+        await s.aclose()
+        finish_read.set()
+
+    assert s._idle.empty(), "in-flight read closed its connection"
+    with pytest.raises(RuntimeError, match="store is not running"):
+        await s.read(lambda c: 1)

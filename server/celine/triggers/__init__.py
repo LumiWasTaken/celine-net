@@ -157,33 +157,63 @@ class Triggers:
         kinds = {watchfiles.Change.added: "added", watchfiles.Change.modified: "modified",
                  watchfiles.Change.deleted: "deleted"}
         path = Path(os.path.expandvars(os.path.expanduser(t.path)))
-        if not path.exists():
-            log.warning("watch path missing", extra={"event": "trigger.no_path",
-                                                     "trigger": t.name})
-            return
-        async for changes in watchfiles.awatch(path, debounce=int(t.debounce * 1000),
-                                                 rust_timeout=500):
-            hits = sorted((p, kinds[c]) for c, p in changes if kinds[c] in t.events)
-            if hits:
-                await self._fire(skill.name, t, t.prompt.format_map(_Fill(
-                    path="\n".join(p for p, _ in hits),
-                    event=", ".join(sorted({e for _, e in hits})))))
+        try:
+            if not path.exists():
+                log.warning("watch path missing", extra={"event": "trigger.no_path",
+                                                         "trigger": t.name})
+                return
+            async for changes in watchfiles.awatch(path, debounce=int(t.debounce * 1000),
+                                                     rust_timeout=500):
+                hits = sorted((p, kinds[c]) for c, p in changes if kinds[c] in t.events)
+                if hits:
+                    try:
+                        prompt = t.prompt.format_map(_Fill(
+                            path="\n".join(p for p, _ in hits),
+                            event=", ".join(sorted({e for _, e in hits}))))
+                    except Exception:
+                        log.exception("trigger fire failed",
+                                      extra={"event": "trigger.fire_failed",
+                                             "trigger": t.name})
+                        continue
+                    await self._fire(skill.name, t, prompt)
+        except anyio.get_cancelled_exc_class():
+            raise
+        except Exception:
+            log.exception("trigger watch failed",
+                          extra={"event": "trigger.watch_failed", "trigger": t.name,
+                                 "path": str(path)})
 
     async def _event(self, skill, t: Event) -> None:
-        while True:
-            # a restart of the triggers (a settings save) does not ask again sooner
-            wait = self._polled.get(t.name, 0.0) + t.every - time.monotonic()
-            await anyio.sleep(max(0.0, wait))
-            self._polled[t.name] = time.monotonic()
-            try:
-                events = await getattr(skill, t.source)(self.app.store)
-            except Exception as e:                      # noqa: BLE001 - asked again later
-                log.warning("trigger source failed", extra={
-                    "event": "trigger.source_failed", "trigger": t.name,
-                    "error": f"{type(e).__name__}: {e}"})
-                continue
-            for ev in events:
-                parts = [str(ev[k]) for k in t.outside if ev.get(k)]
-                await self._fire(skill.name, t, t.prompt.format_map(_Fill(ev)), {
-                    "source": skill.name, "by": str(ev.get("from") or "") or None,
-                    "parts": parts} if parts else None)
+        try:
+            while True:
+                # a restart of the triggers (a settings save) does not ask again sooner
+                wait = self._polled.get(t.name, 0.0) + t.every - time.monotonic()
+                await anyio.sleep(max(0.0, wait))
+                self._polled[t.name] = time.monotonic()
+                try:
+                    events = await getattr(skill, t.source)(self.app.store)
+                except anyio.get_cancelled_exc_class():
+                    raise
+                except Exception as e:                      # noqa: BLE001 - asked again later
+                    log.warning("trigger source failed", extra={
+                        "event": "trigger.source_failed", "trigger": t.name,
+                        "error": f"{type(e).__name__}: {e}"})
+                    continue
+                for ev in events:
+                    try:
+                        parts = [str(ev[k]) for k in t.outside if ev.get(k)]
+                        prompt = t.prompt.format_map(_Fill(ev))
+                        outside = {"source": skill.name,
+                                   "by": str(ev.get("from") or "") or None,
+                                   "parts": parts} if parts else None
+                    except Exception:
+                        log.exception("trigger fire failed",
+                                      extra={"event": "trigger.fire_failed",
+                                             "trigger": t.name})
+                        continue
+                    await self._fire(skill.name, t, prompt, outside)
+        except anyio.get_cancelled_exc_class():
+            raise
+        except Exception:
+            log.exception("trigger event loop failed",
+                          extra={"event": "trigger.event_failed", "trigger": t.name})

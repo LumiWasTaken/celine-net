@@ -381,3 +381,73 @@ async def test_a_turn_that_ended_during_shutdown_runs_its_end_hooks_at_the_next_
         await until(lambda: store.read(flag), 5)
         await d.stop()
         tg.cancel_scope.cancel()
+
+
+async def test_lifespan_shutdown_drains_runners_and_jobs_before_closing_store(
+        tmp_path, monkeypatch, caplog):
+    """Structured lifespan shutdown stops runners while keeping schedules.checked,
+    announces and preserves running jobs for next-boot sweep, and closes Store last."""
+    import logging
+    from types import SimpleNamespace
+    from celine import boot
+    from celine.__main__ import build_app
+    from celine.schedules.runs import CHECKED
+    from celine.skills import ToolContext
+    from settings_fixtures import scratch
+
+    scratch(tmp_path, monkeypatch)
+    cfg = boot.load()
+    cfg.server["health_port"] = 0
+    cfg.server["metrics_port"] = 0
+    app = build_app(cfg, dev=True)
+    job_started = anyio.Event()
+
+    async def long_job(ctx):
+        job_started.set()
+        await anyio.sleep_forever()
+        return ToolResult(content="never")
+
+    with caplog.at_level(logging.WARNING):
+        async with app.router.lifespan_context(app):
+            services = app.state.services
+            store = services.store
+            await store.kv_set(CHECKED, "2026-12-28T00:00:00+00:00")
+            cid = await conversations.create(store, "With job")
+            mid, tid, _ = await user_says(store, cid, "run background step")
+            await store.write(lambda c: [
+                c.execute("UPDATE turns SET state='done' WHERE id=?", (tid,)),
+                c.execute("INSERT INTO tool_calls(id, message_id, name, arguments, state) "
+                          "VALUES('tc-shut', ?, 'slow__detach', '{}', 'detached')", (mid,)),
+            ])
+            handle = services.dispatcher.jobs.begin(
+                SimpleNamespace(fn=long_job),
+                ToolContext(cid, tid, "tc-shut", store, cfg, None),
+                {}, {"id": "tc-shut", "name": "slow__detach"},
+                {"id": tid, "conversation_id": cid},
+            )
+            handle.owner = "job"
+            await services.dispatcher.jobs.promote(handle)
+            handle.promoted.set()
+            await job_started.wait()
+
+    store_errors = [r for r in caplog.records if "store is not running" in r.getMessage()]
+    assert store_errors == []
+
+    # Next boot: schedules.checked survived shutdown, the restart notice landed, and
+    # turns.sweep transitions the still-running job to interrupted (not user-cancelled).
+    async with anyio.create_task_group() as tg:
+        reopened = Store(cfg.db_path)
+        await reopened.start(tg)
+        assert (await reopened.kv_get(CHECKED) or "") >= "2026-12-28T00:00:00+00:00"
+        job_before = await job_rows.get(reopened, handle.id)
+        assert job_before["state"] == "running", "shutdown did not mark stopped_by='user'"
+        notices = await reopened.read(lambda c: [r[0] for r in c.execute(
+            "SELECT text FROM intercom WHERE kind='notice' AND to_addr=?",
+            (f"agent:{cid}",))])
+        assert "The app is restarting now." in notices
+        swept = await turns.sweep(reopened)
+        assert swept["jobs"] == 1
+        job_after = await job_rows.get(reopened, handle.id)
+        assert job_after["state"] == "interrupted"
+        await reopened.aclose()
+        tg.cancel_scope.cancel()

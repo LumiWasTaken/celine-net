@@ -4,8 +4,8 @@ plans first, executes with sub-agents, reviews the result against the brief, del
 an artifact and closes it with a note (missions/steps.md). The brief sits in its instructions there; its
 plan is the conversation's (plans/: plan__set, plan__step, a step's model);
 missions__update records where it stands and what it delivered. missions__list and
-missions__read are offered everywhere, missions__start everywhere but in a sub-agent, the
-rest only in the mission's own conversation. missions__start on a cloud model the user did not pick waits
+missions__read are offered everywhere, missions__start in a chat or a background task, and
+missions__update and missions__wait in the mission's own conversation. missions__start on a cloud model the user did not pick waits
 for their approval (agent_models.ask_cloud)."""
 from __future__ import annotations
 
@@ -184,17 +184,19 @@ class Missions:
     app = None      # the running app (core/services.py), from skills.build
 
     async def offered_in(self, store, cid: str) -> bool | set[str]:
-        """Everything in the mission's own conversation; elsewhere list, read and start,
-        in a sub-agent list and read (a sub-agent working in a mission is not the
-        mission itself)."""
+        """missions__list and missions__read everywhere; update and wait in the
+        mission's own conversation; start in a chat or a background task."""
         if store is None:
             return {"list", "read", "start"}
-        if await missions.get(store, cid) is not None:
-            return True
-        sub = await store.read(lambda c: c.execute(
-            "SELECT agent_of FROM conversations WHERE id=?", (cid,)).fetchone())
-        # sub-agents start no missions, only the agent does
-        return {"list", "read"} if sub and sub[0] else {"list", "read", "start"}
+        row = await store.read(lambda c: c.execute(
+            "SELECT kind, agent_of, EXISTS(SELECT 1 FROM missions WHERE "
+            "conversation_id = ?) AS is_mission FROM conversations WHERE id = ?",
+            (cid, cid)).fetchone())
+        if row is not None and (row["agent_of"] is not None or row["kind"] == "agent"):
+            return {"list", "read"}
+        if row is not None and (row["is_mission"] or row["kind"] == "mission"):
+            return {"list", "read", "update", "wait"}
+        return {"list", "read", "start"}
 
     async def prompt_fragment(self, ctx: ToolContext) -> str | None:
         """The brief, where it reports and the models a step can run on, only in the
@@ -329,12 +331,25 @@ class Missions:
         report_to: Annotated[str | None, "The conversation id it reports in; without one "
                                          "its reports go to {{username}}."] = None,
     ) -> ToolResult:
-        """Start a mission: it works on the brief in a conversation of its own, with its
-        own plan and sub-agents, until it is done.
+        """Start a mission from a chat or a background task: it works on the brief in a
+        conversation of its own, with its own plan and sub-agents, until it is done.
         Returns: its name and its conversation id (an intercom address)."""
         from ..errors import CelineError
         from ..settings import agent_models
         from .api import MissionIn, start, title_of
+        caller = await ctx.store.read(lambda c: c.execute(
+            "SELECT kind, agent_of, EXISTS(SELECT 1 FROM missions WHERE "
+            "conversation_id = ?) AS is_mission FROM conversations WHERE id = ?",
+            (ctx.conversation_id, ctx.conversation_id)).fetchone()) \
+            if ctx.store is not None else None
+        if caller is not None and (caller["agent_of"] is not None or caller["kind"] == "agent"):
+            return ToolResult(content="missions__start cannot be called from a sub-agent.",
+                              is_error=True)
+        if caller is not None and (caller["is_mission"] or caller["kind"] == "mission"):
+            return ToolResult(
+                content="missions__start cannot be called from inside a mission; "
+                        "break work down with sub_agents__start.",
+                is_error=True)
         if no := await agent_models.ask_cloud(
                 self.cfg, self.app, ctx, model, action=ASK,
                 facts=[("Mission", " ".join((name or "").split()) or title_of(brief))],

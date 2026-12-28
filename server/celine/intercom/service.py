@@ -98,8 +98,18 @@ class Intercom:
         self.notify = notify or (lambda: None)
         # fn(cid): the user's message waits for a live turn there (Dispatcher.user_wrote)
         self.user_wrote = user_wrote or (lambda cid: None)
+        self._gen = 0
         self._wake = anyio.Event()
         self._sent = anyio.Event()      # set and replaced after every send
+
+    def _nudge(self) -> None:
+        self._gen += 1
+        old, self._wake = self._wake, anyio.Event()
+        old.set()
+
+    async def wait_sent(self) -> None:
+        ev = self._sent
+        await ev.wait()
 
     async def send(self, from_addr: str, to: str, text: str, **kw) -> dict | None:
         out = await send(self.store, from_addr, to, text, **kw)
@@ -113,9 +123,9 @@ class Intercom:
                 and kw.get("kind", "message") == "message" and not kw.get("due_at"):
             self.user_wrote(to.removeprefix("agent:"))
         if kw.get("due_at"):
-            self._wake.set()
-        self._sent.set()
-        self._sent = anyio.Event()
+            self._nudge()
+        old, self._sent = self._sent, anyio.Event()
+        old.set()
         return out
 
     async def _time_limit(self, row: dict) -> None:
@@ -164,7 +174,10 @@ class Intercom:
             _changed(c, self.store, iid, [x for x in cids if x])
             return cids
 
-        return await self.store.write(fn) is not None
+        done = await self.store.write(fn) is not None
+        if done:
+            self._nudge()
+        return done
 
     async def cancel_scheduled(self, cid: str) -> list[int]:
         """Every scheduled message of conversation `cid` that has not landed: the ones
@@ -190,6 +203,8 @@ class Intercom:
         sleeps until the next due time or a new message with one; after a failure it
         logs the reason and waits for the next new message."""
         while True:
+            seen = self._gen
+            wake = self._wake
             try:
                 if await deliver.deliver_due(self.store):
                     self.notify()
@@ -200,6 +215,7 @@ class Intercom:
             except Exception:
                 log.exception("intercom timer failed", extra={"event": "intercom.failed"})
                 delay = None
+            if self._gen != seen:
+                continue
             with anyio.move_on_after(delay):
-                await self._wake.wait()
-            self._wake = anyio.Event()
+                await wake.wait()

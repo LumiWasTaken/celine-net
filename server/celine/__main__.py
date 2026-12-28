@@ -149,269 +149,295 @@ def preflight(argv: argparse.Namespace) -> config_mod.Config:
 def build_app(cfg: config_mod.Config, dev: bool) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
-        async with anyio.create_task_group() as tg:
-            services = app.state.services
-            bus = services.bus = EventBus()
-            store = services.store = Store(cfg.db_path, bus=bus, cfg=cfg)
-            await store.start(tg)
-            from .conversations.store import keep_lock
-            keep_lock(store, cfg)               # Lock archived chats, where its SQL reads it
-            # a fresh install's row of it; then the config again, with it
-            from . import agent
-            if await store.write(agent.seed):
-                reload.refill(cfg)
-            # the one LLM queue and router, before anything that asks a model (document
-            # descriptions start with the first scan, captions with their scheduler)
-            llm = services.llm = llm_mod.LLM(cfg, store.emit_global)
-            from .settings import features     # what is on now (hot: core/runners.py)
-            from .core.runners import Runner, Runners
-            on = features.effective(cfg.settings.features)
-            runners = services.runners = Runners()
-
-            import asyncio
-            from .kb import KBs
-            kbs = services.kbs = await anyio.to_thread.run_sync(
-                lambda: KBs(cfg, store.emit_global, llm))
-            kbs.tasks.bind(asyncio.get_running_loop())
-            from .kb import embed                     # index builds wait in the LLM queue
-            embed.use_queue(llm.scheduler, asyncio.get_running_loop())
-            from .kb import semantic as _semantic     # semantic topic search index updates
-            tg.start_soon(_semantic.run_scheduler, cfg, kbs)
-            from .skills import notebook_semantic as _notebook_semantic
-            from .kb import media as _media           # image captions (Settings, General)
-            tg.start_soon(_media.run_scheduler, cfg, kbs)
-            log.info("knowledge bases ready", extra={"event": "kb.ready",
-                                                     "kbs": sorted(kbs.all)})
-
-            # its vault: logged in in the background, locked until the user types the
-            # master password (Settings, Vault); its turns wait for the login (the
-            # dispatcher's ready)
-            from .vault import Vault
-            from .approvals import Approvals
-            services.vault = Vault(cfg, store.emit_global)
-            def approvals_changed(event: dict) -> None:
-                store.emit_global(event)
-                if services.dispatcher is not None:   # a waiting ask frees its turn's slot
-                    services.dispatcher.resize()
-            services.approvals = Approvals(cfg, approvals_changed, store)
-            services.vault.forget = lambda: services.approvals.forget("vault")
-
-            async def vault_run() -> None:
-                try:
-                    await services.vault.connect()
-                finally:                     # its turns wait on it (dispatcher.ready)
-                    services.vault.ready.set()
-            runners["vault"] = Runner(tg, vault_run)
-            if on["vault"]:
-                await runners["vault"].start()
-            else:
-                services.vault.ready.set()
-
-            registry = services.registry = build_registry(services)
-            from .settings import conversations as conv_models
-            await conv_models.load_all(store)      # per-conversation chat models
-            from .settings import roles as conv_roles
-            await conv_roles.load_all(store, cfg)  # per-conversation roles
-            if "notebook" in registry.skills:
-                await registry.skills["notebook"].load_marks(store)
-                fixed = await registry.skills["notebook"].reconcile(store)
-                if any(fixed.values()):
-                    log.info("notebook reconciled", extra={"event": "notebook.reconciled",
-                                                           **fixed})
-            log.info("skills ready", extra={"event": "skills.ready",
-                                            "skills": len(registry.skills),
-                                            "tools": len(registry.tools)})
-            runners["vector_notebook"] = Runner(
-                tg, lambda: _notebook_semantic.run_scheduler(cfg, store))
-            if on["vector_notebook"]:
-                await runners["vector_notebook"].start()
-            mcp = services.mcp = Supervisor(cfg, store, registry, kbs=kbs)
-            await mcp.start(tg)
-            # Discord and WhatsApp: the connectors' feeds and states (kb/connectors.py);
-            # each with its MCP server and its archive under its feature's runner
-            from .kb.connectors import Connectors
-            connectors = services.connectors = Connectors(
-                cfg, kbs, store.emit_global)
-            tg.start_soon(connectors.run)
-
-            def connector_runner(f: features.Feature) -> Runner:
-                async def run() -> None:
-                    for kid in f.kbs:
-                        kbs.open(kid)
-                    for sid in f.mcp:
-                        connectors.open(sid)
-                    try:
-                        async with anyio.create_task_group() as g:
-                            for sid in f.mcp:
-                                g.start_soon(mcp.run_one, cfg.mcp.get(sid))
-                    finally:
-                        for sid in f.mcp:
-                            connectors.close(sid)
-                        for kid in f.kbs:
-                            kbs.close(kid)
-                return Runner(tg, run)
-            for f in features.BASE:          # a plugin's servers run under its own runner
-                if f.mcp:
-                    runners[f.id] = connector_runner(f)
-                    if on[f.id]:
-                        await runners[f.id].start()
-
-            # before the workers start: what a crash or restart left behind
-            from .comfyui import batches as comfy_batches, server as comfy_server
-            if on["images"] or on["music"]:
-                tg.start_soon(comfy_server.free_shared, cfg, llm)
-            tg.start_soon(llm.router.check_all)  # each provider asked once; then requests tell
-
-            async def media_run() -> None:     # images and music: the batches
-                await comfy_batches.sweep(store)
-                async with anyio.create_task_group() as g:
-                    services.batches = comfy_batches.Batches(services, g)
-                    try:
-                        await anyio.sleep_forever()
-                    finally:
-                        services.batches = None
-            runners["media"] = Runner(tg, media_run, features=("images", "music"))
-            if on["images"] or on["music"]:
-                await runners["media"].start()
-            await attachments.gc(cfg, store)
-            await conversations.prune_events(store, keep=int(cfg.r("events_keep")),
-                                             requests_days=int(cfg.r("requests_keep")))
-            tg.start_soon(conversations.keep_pruned, store, cfg)    # and every so often
-            swept = await turns.sweep(store, registry)
-            from .approvals import close_left
-            await close_left(store)                 # the chats' requests of the last run
-            if swept["total"]:
-                log.info("swept orphans", extra={"event": "startup.swept",
-                                                 "count": swept["total"],
-                                                 "interrupted": swept["interrupted"]})
-            dispatcher = services.dispatcher = Dispatcher(store, cfg, bus, None,
-                                                          registry, llm=llm)
-            dispatcher.ready = services.vault.ready
-            dispatcher.approvals = services.approvals
-            tree.prefills = lambda cid: conversations_api.prefills(services, cid)
-
-            async def describe_again(p: dict) -> None:   # kb/documents_describe.py
-                if (kb := kbs.get(p["kb"])) is not None:
-                    await anyio.to_thread.run_sync(kb.kick_describe)
-
-            async def documents_run() -> None:   # Documents: the folder, its index, its watcher
-                for kid in features.get("documents").kbs:
-                    await anyio.to_thread.run_sync(kbs.open, kid)
-                try:
-                    dispatcher.work.handle("documents.describe", ("small",), describe_again)
-                    dispatcher.work.notify()
-                    if (documents := kbs.documents()) is not None:
-                        documents.work = dispatcher.work
-                        scanned = await anyio.to_thread.run_sync(documents.rescan)
-                        log.info("documents scanned",
-                                 extra={"event": "documents.scanned", **scanned})
-                        await _watch_documents(documents, store)
-                    await anyio.sleep_forever()
-                finally:
-                    for kid in features.get("documents").kbs:
-                        kbs.close(kid)
-            runners["documents"] = Runner(tg, documents_run)
-            if on["documents"]:
-                await runners["documents"].start()
-            from .push import Push              # the notices to devices without a focused page
-            push = services.push = Push(cfg, store, bus, app.state.auth)
-            tg.start_soon(push.run)
-            from . import waits                 # Waiting for you: one waits.changed per change
-            tg.start_soon(waits.run, store, bus)
-            from .intercom import Intercom      # messages between everyone, and their timer
-            intercom = services.intercom = Intercom(store, dispatcher.notify, dispatcher.user_wrote)
-            dispatcher.intercom = intercom       # a Stop's cascade cancels schedules
-            # every on_end before the workers start: a turn resumed at start that ends
-            # while the awaits below run still reports and answers its pair
-            from .sub_agents import report       # a sub-agent that is done reports
-            dispatcher.on_end(lambda cid, _turn: report.on_end(services, cid))
-            from .intercom import answer         # its answer to the user's reply, in its thread
-            dispatcher.on_end(lambda cid, turn: answer.on_end(services, cid, turn))
-            from . import leftovers              # a done mission's terminals and tabs close
-            dispatcher.on_end(lambda cid, _turn: leftovers.on_end(services, cid))
-            from .missions import watch as mission_watch    # a mission keeps going
-            mission_watch.start(services)
-            from .skills import mind                 # its mood: the appraisal after a turn
-            mind.start(services)
-            from .guard import classify              # who may see a chat: its class
-            classify.start(services)
-            await dispatcher.start(tg)
-            await intercom.run(tg)
-            from .sub_agents.skill import release_all     # queued before a restart
-            await release_all(services)
-            from .schedules.runs import Scheduler   # the schedules' runs
-            scheduler = Scheduler(services)          # made once: its turn-end hook
-
-            async def routines_run() -> None:       # the skills' triggers, the schedules
-                try:
-                    async with anyio.create_task_group() as g:
-                        services.triggers = Triggers(services)
-                        await services.triggers.run(g)
-                        services.schedules = scheduler
-                        await scheduler.run(g)
-                        await anyio.sleep_forever()
-                finally:
-                    services.triggers = services.schedules = None
-
-            async def guard_run() -> None:          # Bastet: its answers, its patrol
-                from .guard import patrol, store as guard_rows, talk
-                await guard_rows.close_waiting(store)   # its checks of the last run
-                talk.start(services)                    # Bastet answers the agent on the Intercom
-                dispatcher.work.notify()
-                try:
-                    await patrol.run(services)
-                finally:
-                    for kind in (talk.KIND, talk.NOTE):
-                        dispatcher.work.handlers.pop(kind, None)
-            runners["routines"] = Runner(tg, routines_run, on_stop=scheduler.forget)
-            runners["guard"] = Runner(tg, guard_run)
-            runners["missions"] = Runner(tg, lambda: mission_watch.run(services))  # check-ins
-            for fid in ("routines", "guard", "missions"):
-                if on[fid]:
-                    await runners[fid].start()
-            # its terminals, for the pages: the routes always have the sync, its loop
-            # follows the shellbox only when there is one
-            from .terminals.sync import TerminalSync
-            services.terminals = TerminalSync(cfg, store)
-            services.terminals.ready = services.vault.ready
-            runners["shellbox"] = Runner(tg, services.terminals.run)
-            from .browser import sync as browser_sync    # its browser: pages hear browser.state
-            runners["browser"] = Runner(tg, lambda: browser_sync.watch(cfg, store))
-            for fid in ("shellbox", "browser"):
-                if on[fid]:
-                    await runners[fid].start()
-            from . import plugins                # each plugin's runner, by its switch
-            from .api import plugins as plugins_api
-            for p in plugins.all():
-                runners[p.id] = Runner(tg, functools.partial(
-                    plugins_api.run, services, app.state.plugin_routes, p))
-                if on[p.id]:
-                    await runners[p.id].start()
-            tg.start_soon(reload.watch, services)
-            from .turns import warm               # Keep cache warm (Advanced, Models)
-            tg.start_soon(warm.run, services)
-
-            auth = app.state.auth
-            if auth is not None:
-                auth.store.prune_sessions()
-                auth.announce_setup_code()       # no passkey yet: a one-time code
-            if cfg.server.get("health_port"):
-                from .auth import health
-                tg.start_soon(health.serve, int(cfg.server["health_port"]), lambda: store.alive)
-            if cfg.server.get("metrics_port"):
-                from . import metrics
-                tg.start_soon(metrics.serve, int(cfg.server["metrics_port"]))
-            log.info("celine is up", extra={"event": "startup.ready",
-                                            "url": f"http://{cfg.host}:{cfg.port}",
-                                            "login": "on" if auth else "off"})
+        prev_services = app.state.services
+        services = app.state.services = Services(cfg=cfg)
+        bus = services.bus = EventBus()
+        store = services.store = Store(cfg.db_path, bus=bus, cfg=cfg)
+        kbs = None
+        async with anyio.create_task_group() as store_tg:
             try:
-                yield
+                await store.start(store_tg)
+                from .conversations.store import keep_lock
+                keep_lock(store, cfg)               # Lock archived chats, where its SQL reads it
+                # a fresh install's row of it; then the config again, with it
+                from . import agent
+                if await store.write(agent.seed):
+                    reload.refill(cfg)
+                # the one LLM queue and router, before anything that asks a model (document
+                # descriptions start with the first scan, captions with their scheduler)
+                llm = services.llm = llm_mod.LLM(cfg, store.emit_global)
+                from .settings import features     # what is on now (hot: core/runners.py)
+                from .core.runners import Runner, Runners
+                on = features.effective(cfg.settings.features)
+                runners = services.runners = Runners()
+
+                import asyncio
+                from .kb import KBs
+                kbs = services.kbs = await anyio.to_thread.run_sync(
+                    lambda: KBs(cfg, store.emit_global, llm))
+                kbs.tasks.bind(asyncio.get_running_loop())
+                from .kb import embed                     # index builds wait in the LLM queue
+                embed.use_queue(llm.scheduler, asyncio.get_running_loop())
+                from .kb import semantic as _semantic     # semantic topic search index updates
+                from .skills import notebook_semantic as _notebook_semantic
+                from .kb import media as _media           # image captions (Settings, General)
+                log.info("knowledge bases ready", extra={"event": "kb.ready",
+                                                         "kbs": sorted(kbs.all)})
+
+                # its vault: logged in in the background, locked until the user types the
+                # master password (Settings, Vault); its turns wait for the login (the
+                # dispatcher's ready)
+                from .vault import Vault
+                from .approvals import Approvals
+                services.vault = Vault(cfg, store.emit_global)
+                if not on["vault"]:
+                    services.vault.ready.set()
+
+                def approvals_changed(event: dict) -> None:
+                    store.emit_global(event)
+                    if services.dispatcher is not None:   # a waiting ask frees its turn's slot
+                        services.dispatcher.resize()
+                services.approvals = Approvals(cfg, approvals_changed, store)
+                services.vault.forget = lambda: services.approvals.forget("vault")
+
+                registry = services.registry = build_registry(services)
+                from .settings import conversations as conv_models
+                await conv_models.load_all(store)      # per-conversation chat models
+                from .settings import roles as conv_roles
+                await conv_roles.load_all(store, cfg)  # per-conversation roles
+                if "notebook" in registry.skills:
+                    await registry.skills["notebook"].load_marks(store)
+                    fixed = await registry.skills["notebook"].reconcile(store)
+                    if any(fixed.values()):
+                        log.info("notebook reconciled", extra={"event": "notebook.reconciled",
+                                                               **fixed})
+                log.info("skills ready", extra={"event": "skills.ready",
+                                                "skills": len(registry.skills),
+                                                "tools": len(registry.tools)})
+                mcp = services.mcp = Supervisor(cfg, store, registry, kbs=kbs)
+                # Discord and WhatsApp: the connectors' feeds and states (kb/connectors.py);
+                # each with its MCP server and its archive under its feature's runner
+                from .kb.connectors import Connectors
+                connectors = services.connectors = Connectors(
+                    cfg, kbs, store.emit_global)
+
+                # before the workers start: what a crash or restart left behind
+                from .comfyui import batches as comfy_batches, server as comfy_server
+                await attachments.gc(cfg, store)
+                await conversations.prune_events(store, keep=int(cfg.r("events_keep")),
+                                                 requests_days=int(cfg.r("requests_keep")))
+                swept = await turns.sweep(store, registry)
+                from .approvals import close_left
+                await close_left(store)                 # the chats' requests of the last run
+                if swept["total"]:
+                    log.info("swept orphans", extra={"event": "startup.swept",
+                                                     "count": swept["total"],
+                                                     "interrupted": swept["interrupted"]})
+                dispatcher = services.dispatcher = Dispatcher(store, cfg, bus, None,
+                                                              registry, llm=llm)
+                dispatcher.ready = services.vault.ready
+                dispatcher.approvals = services.approvals
+                tree.prefills = lambda cid: conversations_api.prefills(services, cid)
+
+                from .intercom import Intercom      # messages between everyone, and their timer
+                intercom = services.intercom = Intercom(store, dispatcher.notify,
+                                                        dispatcher.user_wrote)
+                dispatcher.intercom = intercom       # a Stop's cascade cancels schedules
+                # every on_end before the workers start: a turn resumed at start that ends
+                # while the awaits below run still reports and answers its pair
+                from .sub_agents import report       # a sub-agent that is done reports
+                dispatcher.on_end(lambda cid, _turn: report.on_end(services, cid))
+                from .intercom import answer         # its answer to the user's reply, in its thread
+                dispatcher.on_end(lambda cid, turn: answer.on_end(services, cid, turn))
+                from . import leftovers              # a done mission's terminals and tabs close
+                dispatcher.on_end(lambda cid, _turn: leftovers.on_end(services, cid))
+                from .missions import watch as mission_watch    # a mission keeps going
+                mission_watch.start(services)
+                from .skills import mind                 # its mood: the appraisal after a turn
+                mind.start(services)
+                from .guard import classify              # who may see a chat: its class
+                classify.start(services)
+                from .schedules.runs import Scheduler   # the schedules' runs
+                scheduler = Scheduler(services)          # made once: its turn-end hook
+
+                async with anyio.create_task_group() as turn_tg:
+                    await dispatcher.start(turn_tg)
+                    try:
+                        async with anyio.create_task_group() as tg:
+                            tg.start_soon(_semantic.run_scheduler, cfg, kbs)
+                            tg.start_soon(_media.run_scheduler, cfg, kbs)
+
+                            async def vault_run() -> None:
+                                try:
+                                    await services.vault.connect()
+                                finally:                     # its turns wait on it (dispatcher.ready)
+                                    services.vault.ready.set()
+                            runners["vault"] = Runner(tg, vault_run)
+                            if on["vault"]:
+                                await runners["vault"].start()
+
+                            runners["vector_notebook"] = Runner(
+                                tg, lambda: _notebook_semantic.run_scheduler(cfg, store))
+                            if on["vector_notebook"]:
+                                await runners["vector_notebook"].start()
+                            await mcp.start(tg)
+                            tg.start_soon(connectors.run)
+
+                            def connector_runner(f: features.Feature) -> Runner:
+                                async def run() -> None:
+                                    for kid in f.kbs:
+                                        kbs.open(kid)
+                                    for sid in f.mcp:
+                                        connectors.open(sid)
+                                    try:
+                                        async with anyio.create_task_group() as g:
+                                            for sid in f.mcp:
+                                                g.start_soon(mcp.run_one, cfg.mcp.get(sid))
+                                    finally:
+                                        for sid in f.mcp:
+                                            connectors.close(sid)
+                                        for kid in f.kbs:
+                                            kbs.close(kid)
+                                return Runner(tg, run)
+                            for f in features.BASE:          # a plugin's servers run under its own runner
+                                if f.mcp:
+                                    runners[f.id] = connector_runner(f)
+                                    if on[f.id]:
+                                        await runners[f.id].start()
+
+                            if on["images"] or on["music"]:
+                                tg.start_soon(comfy_server.free_shared, cfg, llm)
+                            tg.start_soon(llm.router.check_all)  # each provider asked once; then requests tell
+
+                            async def media_run() -> None:     # images and music: the batches
+                                await comfy_batches.sweep(store)
+                                async with anyio.create_task_group() as g:
+                                    services.batches = comfy_batches.Batches(services, g)
+                                    try:
+                                        await anyio.sleep_forever()
+                                    finally:
+                                        services.batches = None
+                            runners["media"] = Runner(tg, media_run, features=("images", "music"))
+                            if on["images"] or on["music"]:
+                                await runners["media"].start()
+                            tg.start_soon(conversations.keep_pruned, store, cfg)    # and every so often
+
+                            async def describe_again(p: dict) -> None:   # kb/documents_describe.py
+                                if (kb := kbs.get(p["kb"])) is not None:
+                                    await anyio.to_thread.run_sync(kb.kick_describe)
+
+                            async def documents_run() -> None:   # Documents: the folder, its index, its watcher
+                                for kid in features.get("documents").kbs:
+                                    await anyio.to_thread.run_sync(kbs.open, kid)
+                                try:
+                                    dispatcher.work.handle("documents.describe", ("small",), describe_again)
+                                    dispatcher.work.notify()
+                                    if (documents := kbs.documents()) is not None:
+                                        documents.work = dispatcher.work
+                                        scanned = await anyio.to_thread.run_sync(documents.rescan)
+                                        log.info("documents scanned",
+                                                 extra={"event": "documents.scanned", **scanned})
+                                        await _watch_documents(documents, store)
+                                    await anyio.sleep_forever()
+                                finally:
+                                    for kid in features.get("documents").kbs:
+                                        kbs.close(kid)
+                            runners["documents"] = Runner(tg, documents_run)
+                            if on["documents"]:
+                                await runners["documents"].start()
+                            from .push import Push              # the notices to devices without a focused page
+                            push = services.push = Push(cfg, store, bus, app.state.auth)
+                            tg.start_soon(push.run)
+                            from . import waits                 # Waiting for you: one waits.changed per change
+                            tg.start_soon(waits.run, store, bus)
+                            await intercom.run(tg)
+                            from .sub_agents.skill import release_all     # queued before a restart
+                            await release_all(services)
+
+                            async def routines_run() -> None:       # the skills' triggers, the schedules
+                                try:
+                                    async with anyio.create_task_group() as g:
+                                        services.triggers = Triggers(services)
+                                        await services.triggers.run(g)
+                                        services.schedules = scheduler
+                                        await scheduler.run(g)
+                                        await anyio.sleep_forever()
+                                finally:
+                                    services.triggers = services.schedules = None
+
+                            async def guard_run() -> None:          # Bastet: its answers, its patrol
+                                from .guard import patrol, store as guard_rows, talk
+                                await guard_rows.close_waiting(store)   # its checks of the last run
+                                talk.start(services)                    # Bastet answers the agent on the Intercom
+                                dispatcher.work.notify()
+                                try:
+                                    await patrol.run(services)
+                                finally:
+                                    for kind in (talk.KIND, talk.NOTE):
+                                        dispatcher.work.handlers.pop(kind, None)
+                            runners["routines"] = Runner(tg, routines_run, on_stop=scheduler.forget)
+                            runners["guard"] = Runner(tg, guard_run)
+                            runners["missions"] = Runner(tg, lambda: mission_watch.run(services))  # check-ins
+                            for fid in ("routines", "guard", "missions"):
+                                if on[fid]:
+                                    await runners[fid].start()
+                            # its terminals, for the pages: the routes always have the sync, its loop
+                            # follows the shellbox only when there is one
+                            from .terminals.sync import TerminalSync
+                            services.terminals = TerminalSync(cfg, store)
+                            services.terminals.ready = services.vault.ready
+                            runners["shellbox"] = Runner(tg, services.terminals.run)
+                            from .browser import sync as browser_sync    # its browser: pages hear browser.state
+                            runners["browser"] = Runner(tg, lambda: browser_sync.watch(cfg, store))
+                            for fid in ("shellbox", "browser"):
+                                if on[fid]:
+                                    await runners[fid].start()
+                            from . import plugins                # each plugin's runner, by its switch
+                            from .api import plugins as plugins_api
+                            for p in plugins.all():
+                                runners[p.id] = Runner(tg, functools.partial(
+                                    plugins_api.run, services, app.state.plugin_routes, p))
+                                if on[p.id]:
+                                    await runners[p.id].start()
+                            tg.start_soon(reload.watch, services)
+                            from .turns import warm               # Keep cache warm (Advanced, Models)
+                            tg.start_soon(warm.run, services)
+
+                            auth = app.state.auth
+                            if auth is not None:
+                                auth.store.prune_sessions()
+                                auth.announce_setup_code()       # no passkey yet: a one-time code
+                            if cfg.server.get("health_port"):
+                                from .auth import health
+                                tg.start_soon(health.serve, int(cfg.server["health_port"]),
+                                              lambda: store.alive)
+                            if cfg.server.get("metrics_port"):
+                                from . import metrics
+                                tg.start_soon(metrics.serve, int(cfg.server["metrics_port"]))
+                            log.info("celine is up", extra={"event": "startup.ready",
+                                                            "url": f"http://{cfg.host}:{cfg.port}",
+                                                            "login": "on" if auth else "off"})
+                            try:
+                                yield
+                            finally:
+                                embed.use_queue(None, None)
+                                kbs.tasks.stop_all()
+                                with anyio.CancelScope(shield=True):
+                                    await runners.stop_all()
+                                tg.cancel_scope.cancel()
+                    finally:
+                        with anyio.CancelScope(shield=True):
+                            await _announce_shutdown(store, intercom)
+                            await dispatcher.stop()
+                        turn_tg.cancel_scope.cancel()
             finally:
-                embed.use_queue(None, None)    # its loop ends: builds after it take no ticket
-                await _announce_shutdown(store, intercom)
-                await dispatcher.stop()
-                await store.aclose()
-                tg.cancel_scope.cancel()
+                if kbs is not None:
+                    for kid in list(kbs.all):
+                        kbs.close(kid)
+                with anyio.CancelScope(shield=True):
+                    await store.aclose()
+                store_tg.cancel_scope.cancel()
+                app.state.services = prev_services
 
     app = FastAPI(title="Celine", lifespan=lifespan, docs_url=None, redoc_url=None)
     # everything the app runs, filled by the lifespan as each part starts (core/services.py)

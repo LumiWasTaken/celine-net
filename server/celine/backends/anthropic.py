@@ -22,7 +22,7 @@ from typing import Any
 import httpx
 
 from .. import prompts
-from .base import Done, ReasoningDelta, TextDelta, ToolCallDelta, Usage
+from .base import BackendError, Done, ReasoningDelta, TextDelta, ToolCallDelta, Usage
 from .ollama import _arguments
 from .openai import OpenAIBackend, RawReply, _sse_data, http_error, read_chunk
 
@@ -92,6 +92,7 @@ class AnthropicBackend(OpenAIBackend):
         thinking: dict[int, dict] = {}      # content block index -> its block, as kept
         tokens_in = tokens_out = cache_read = cache_write = 0
         stop: str | None = None
+        saw_stop = False
         async for payload in _sse_data(res):
             reply.last(payload)
             ev = read_chunk(self.cfg.label, payload)
@@ -143,7 +144,10 @@ class AnthropicBackend(OpenAIBackend):
                 tokens_out = int(u.get("output_tokens") or tokens_out)
                 reply.top({**d, "usage": {**(reply.fields.get("usage") or {}), **u}})
             elif kind == "message_stop":
+                saw_stop = True
                 break
+        if not saw_stop:
+            raise BackendError(f"{self._where()} closed the stream before finishing the reply.")
         reply.thinking = [b for b in thinking.values() if b.get("signature") or b.get("data")]
         yield Done(reason=_STOP.get(stop or "", "stop"),  # type: ignore[arg-type]
                    usage=Usage(tokens_in, tokens_out, cache_read, cache_write),

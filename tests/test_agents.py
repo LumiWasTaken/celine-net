@@ -696,3 +696,250 @@ async def test_a_failed_sub_agent_reports_the_reason_its_turn_stored(store):
     why = "error body " * 2000      # a provider's long error: cut, not carried whole
     long = await failed("loud", "")
     assert long.endswith(report.CUT) and len(long) < len(why) // 4
+
+
+async def test_waiting_parents_do_not_starve_child_sub_agents(store, cfg):
+    """Parents parked in sub_agents__read(wait=...) expand _cap() so their children claim
+    workers, finish, write reports, and wake every waiting parent."""
+    cfg.settings.general["max_concurrent_turns"] = 2
+    reg = _registry(cfg)
+
+    class ParentWaitModel(FakeBackend):
+        async def stream(self, messages, tools):
+            system = messages[0]["content"] if messages[0]["role"] == "system" else ""
+            who = re.search(r"You are ([^,\n]+), a sub-agent \w+ started", system)
+            if who:
+                for ev in [TextDelta(f"{who.group(1)} finished work"), Done(reason="stop")]:
+                    yield ev
+                return
+            first_user = next(i for i, m in enumerate(messages) if m.get("role") == "user")
+            user_text = messages[first_user]["content"]
+            if isinstance(user_text, list):
+                user_text = user_text[0]["text"]
+            tag = "alpha" if "alpha" in user_text else "bravo"
+            sub_name = f"scout-{tag}"
+            tool_msgs = [m for m in messages[first_user + 1:] if m.get("role") == "tool"]
+            if len(tool_msgs) == 0:
+                out = _calls(("sub_agents__start", {"brief": f"check {tag}", "name": sub_name}))
+            elif len(tool_msgs) == 1:
+                out = _calls(("sub_agents__read", {"name": sub_name, "wait": 30}))
+            else:
+                out = [TextDelta(f"got {tool_msgs[-1]['content']}"), Done(reason="stop")]
+            for ev in out:
+                yield ev
+
+    backend = ParentWaitModel()
+    p1 = await conversations.create(store, "p1")
+    p2 = await conversations.create(store, "p2")
+    await user_says(store, p1, "run alpha")
+    await user_says(store, p2, "run bravo")
+
+    async with anyio.create_task_group() as tg:
+        d = Dispatcher(store, cfg, store.bus, lambda: backend, reg)
+        await d.start(tg)
+        app = Services(cfg=cfg, store=store, bus=store.bus, dispatcher=d,
+                       intercom=Intercom(store, d.notify, d.user_wrote))
+        d.intercom = app.intercom
+        for s in reg.skills.values():
+            s.app = app
+        d.on_end(lambda cid, _turn: report.on_end(app, cid))
+        d.notify()
+
+        async def both_done() -> bool:
+            s1 = await view.snapshot(store, p1)
+            s2 = await view.snapshot(store, p2)
+            return s1["turn"]["state"] == "done" and s2["turn"]["state"] == "done"
+
+        await until(both_done, 5)
+        await d.stop()
+        tg.cancel_scope.cancel()
+
+    for pid, label in ((p1, "scout-alpha"), (p2, "scout-bravo")):
+        snap = await view.snapshot(store, pid)
+        reads = [tc for tcs in snap["tool_calls"].values() for tc in tcs
+                 if tc["name"] == "sub_agents__read"]
+        assert len(reads) == 1
+        assert reads[0]["display"]["working"] is False
+        assert "timed_out" not in reads[0]["display"]
+        reply = [m["content"] for m in snap["messages"] if m["role"] == "assistant"][-1]
+        assert f"[{label}, done]" in reply and f"{label} finished work" in reply
+
+
+async def test_parallel_sub_agents_read_in_one_turn_expands_cap_by_one_and_does_not_overshoot(
+        store, cfg):
+    """Two parallel sub_agents__read(wait=...) calls in one turn expand _cap() by +1 (and
+    deduplicate against an open approval in the same conversation), and low-index workers
+    do not claim past _cap() while extra workers are still running unparked turns."""
+    from types import SimpleNamespace
+    cfg.settings.general["max_concurrent_turns"] = 2
+    reg = _registry(cfg)
+    hold_unparked = anyio.Event()
+    unparked_running = 0
+    max_active_after_unpark = 0
+
+    class CapModel(FakeBackend):
+        async def stream(self, messages, tools):
+            last_user = max(i for i, m in enumerate(messages) if m.get("role") == "user")
+            text = messages[last_user]["content"]
+            if isinstance(text, list):
+                text = text[0]["text"]
+            tool_msgs = [m for m in messages[last_user + 1:] if m.get("role") == "tool"]
+            if "parallel-parent" in text:
+                if not tool_msgs:
+                    for ev in _calls(
+                        ("sub_agents__read", {"name": "child-one", "wait": 1}),
+                        ("sub_agents__read", {"name": "child-two", "wait": 1}),
+                    ):
+                        yield ev
+                    return
+                for ev in [TextDelta("parent done"), Done(reason="stop")]:
+                    yield ev
+                return
+            nonlocal unparked_running
+            unparked_running += 1
+            await hold_unparked.wait()
+            for ev in [TextDelta("worker done"), Done(reason="stop")]:
+                yield ev
+
+    parent = await conversations.create(store, "p")
+    c1 = await conversations.create(store, "c1", agent_of=parent, agent_name="child-one")
+    c2 = await conversations.create(store, "c2", agent_of=parent, agent_name="child-two")
+
+    async with anyio.create_task_group() as tg:
+        d = Dispatcher(store, cfg, store.bus, CapModel, reg)
+        await d.start(tg)
+        app = Services(cfg=cfg, store=store, bus=store.bus, dispatcher=d,
+                       intercom=Intercom(store, d.notify, d.user_wrote))
+        d.intercom = app.intercom
+        for s in reg.skills.values():
+            s.app = app
+        # Give both children a pending brief without a worker slot so they stay working
+        await store.write(lambda c: [
+            c.execute("INSERT INTO turns(id, conversation_id, state, worker_id, created_at) "
+                      "VALUES(?, ?, 'streaming', 'ext', '2026-10-01T00:00:00+00:00')",
+                      (f"ext-{cid}", cid)) for cid in (c1, c2)])
+
+        await user_says(store, parent, "parallel-parent")
+        d.notify()
+        await until(lambda: list(d._parked.values()) == [2], 3)
+        # 2 parallel reads in 1 turn: cap is 2 + 1 = 3
+        assert d._cap() == 3
+
+        # Deduplication when the same conversation also has a non-expiring approval
+        d.approvals = SimpleNamespace(waiting={
+            "a1": SimpleNamespace(conversation=parent, expires=None)})
+        assert d._cap() == 3, "approval + parked on the same turn count once"
+        d.approvals = None
+
+        # Queue 4 unparked turns: 2 claim the remaining 2 slots (1 active parent + 2 = 3),
+        # leaving 2 queued in SQLite
+        extras = [await conversations.create(store, f"u{i}") for i in range(4)]
+        for u in extras:
+            await user_says(store, u, f"work {u}")
+        d.notify()
+        await until(lambda: unparked_running == 2, 3)
+        assert len(d._active) == 3
+
+        # Wait for parent's 1s read timeout to finish; cap drops back to 2 while 2 unparked
+        # turns are still running on higher-index workers, so low-index workers must NOT
+        # claim the remaining 2 queued turns yet!
+        await until(lambda: (view.snapshot(store, parent)), 3)
+        await until(
+            lambda: store.read(lambda c: c.execute(
+                "SELECT state FROM turns WHERE conversation_id=?", (parent,)
+            ).fetchone()[0] == "done"),
+            5,
+        )
+        await anyio.sleep(0.05)
+        max_active_after_unpark = len(d._active)
+        assert d._cap() == 2
+        assert max_active_after_unpark == 2, "low-index workers did not overshoot _cap()"
+        assert unparked_running == 2
+
+        hold_unparked.set()
+        await until(
+            lambda: store.read(lambda c: all(
+                r[0] == "done" for r in c.execute(
+                    f"SELECT state FROM turns WHERE conversation_id IN "
+                    f"({','.join('?' * len(extras))})", extras))),
+            5,
+        )
+        await d.stop()
+        tg.cancel_scope.cancel()
+
+
+async def test_sub_agents_read_wakes_on_event_without_1s_polling_and_sees_report(
+        store, cfg):
+    """sub_agents__read(wait=30) wakes right after report.on_end finishes with the report
+    stored, survives EndOfStream eviction, and handles mid-wait deletion cleanly."""
+    import time
+    reg = _registry(cfg)
+    agents: SubAgents = reg.skills["sub_agents"]
+    child_go = anyio.Event()
+
+    class QuickChild(FakeBackend):
+        async def stream(self, messages, tools):
+            await child_go.wait()
+            yield TextDelta("instant report body")
+            yield Done(reason="stop")
+
+    parent = await conversations.create(store, "p")
+    async with anyio.create_task_group() as tg:
+        d = Dispatcher(store, cfg, store.bus, QuickChild, reg)
+        await d.start(tg)
+        app = Services(cfg=cfg, store=store, bus=store.bus, dispatcher=d,
+                       intercom=Intercom(store, d.notify, d.user_wrote))
+        d.intercom = app.intercom
+        for s in reg.skills.values():
+            s.app = app
+
+        async def slow_report(cid: str, _turn: str | None) -> None:
+            # Widen the gap between TURN_STATE='done' and report persistence
+            await anyio.sleep(0.08)
+            await report.on_end(app, cid)
+        d.on_end(slow_report)
+
+        sub, refusal, _, _ = await agents.begin(store, parent, "quick check", "fast-scout")
+        assert refusal is None and sub is not None
+
+        ctx = ToolContext(parent, "parent-turn", "tc1", store, cfg, None)
+        started = time.monotonic()
+
+        async def finish_child() -> None:
+            await anyio.sleep(0.05)
+            # Evict all current global subscribers mid-wait to exercise EndOfStream recovery
+            for tx in list(store.bus._subs.get("global", ())):
+                store.bus._subs["global"].discard(tx)
+                tx.close()
+            child_go.set()
+
+        tg.start_soon(finish_child)
+        out = await agents.read(ctx, "fast-scout", wait=30)
+        elapsed = time.monotonic() - started
+        assert elapsed < 0.8, f"woke in {elapsed:.2f}s without 1s polling"
+        assert not out.is_error
+        assert out.display["working"] is False
+        assert "Its latest report" in out.content
+        assert "instant report body" in out.content
+
+        # Mid-wait deletion returns a clean error without hanging
+        doomed = await conversations.create(store, "doomed", agent_of=parent,
+                                            agent_name="doomed-sub")
+        await store.write(lambda c: c.execute(
+            "INSERT INTO turns(id, conversation_id, state, created_at) "
+            "VALUES('dt1', ?, 'queued', '2026-10-01T00:00:00+00:00')", (doomed,)))
+
+        async def trash_soon() -> None:
+            await anyio.sleep(0.05)
+            await store.write(lambda c: [
+                c.execute("UPDATE turns SET state='aborted' WHERE id='dt1'"),
+                c.execute("UPDATE conversations SET trashed_at='2026-10-01T00:00:01+00:00' "
+                          "WHERE id=?", (doomed,)),
+                store.global_event(c, "conversation.deleted", {"id": doomed}),
+            ])
+        tg.start_soon(trash_soon)
+        gone = await agents.read(ctx, "doomed-sub", wait=30)
+        assert gone.is_error and "doomed-sub" in gone.content
+
+        await d.stop()
+        tg.cancel_scope.cancel()

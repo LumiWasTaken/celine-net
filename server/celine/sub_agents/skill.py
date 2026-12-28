@@ -26,7 +26,9 @@ that started it.
 """
 from __future__ import annotations
 
+import contextlib
 import sqlite3
+import time
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -45,7 +47,23 @@ from ..guard.sources import agent_read_outside
 from ..turns.cancel import until_set
 from .cli import CLIS
 from ..devices import devices as all_devices
-from ..core.event_types import AGENT_STATE
+from ..core.event_types import (
+    AGENT_STATE,
+    CONVERSATION_ARCHIVED,
+    CONVERSATION_DELETED,
+    INTERCOM_STATE,
+    JOB_STATE,
+    TURN_STATE,
+)
+
+_READ_EVENTS = frozenset({
+    TURN_STATE,
+    JOB_STATE,
+    AGENT_STATE,
+    INTERCOM_STATE,
+    CONVERSATION_DELETED,
+    CONVERSATION_ARCHIVED,
+})
 
 MIN_NAME = 5
 MAX_NAME = 60
@@ -192,19 +210,78 @@ class SubAgents:
         limit = min(max(int(wait or 0), 0), MAX_WAIT)
         if ctx.time_left is not None:
             limit = min(limit, max(int(ctx.time_left), 0))
-        waited = 0
+        dispatcher = self.dispatcher
 
-        async def looks() -> None:
-            nonlocal waited
-            # note: a look every second, the store answers it from one indexed read
-            while waited < limit and (await ctx.store.read(
-                    lambda c: _look(c, sub["id"], ctx.store.tool_words)))["working"]:
-                await anyio.sleep(1)
-                waited += 1
-        wrote, _ = await until_set(looks, ctx.user_wrote)
-        f = await ctx.store.read(lambda c: _look(c, sub["id"], ctx.store.tool_words))
+        async def is_done() -> tuple[bool, dict | None]:
+            def snap(c: sqlite3.Connection) -> tuple[sqlite3.Row | None, list[str], dict | None]:
+                row = c.execute(
+                    "SELECT id, trashed_at FROM conversations WHERE id=?",
+                    (sub["id"],)).fetchone()
+                if row is None or row["trashed_at"] is not None:
+                    return None, [], None
+                return row, conversations.family(c, sub["id"]), _look(c, sub["id"],
+                                                                      ctx.store.tool_words)
+            row, tree_ids, look_dict = await ctx.store.read(snap)
+            if row is None or look_dict is None:
+                return True, None
+            busy = (dispatcher.busy_conversations()
+                    if hasattr(dispatcher, "busy_conversations") else set())
+            return not (busy & set(tree_ids)) and not look_dict["working"], look_dict
+
+        waited = 0
+        wrote = False
+        if limit > 0:
+            done, first = await is_done()
+            if first is None:
+                return _error(f"No sub-agent called {sub['name']!r} here.")
+            if not done:
+                t0 = time.monotonic()
+                park = (dispatcher.parked(ctx.turn_id)
+                        if hasattr(dispatcher, "parked") else contextlib.nullcontext())
+
+                async def wait_until_done() -> None:
+                    while True:
+                        settled = (dispatcher.settled_event()
+                                   if hasattr(dispatcher, "settled_event") else None)
+                        tx, rx = ctx.store.bus.subscribe("global")
+                        try:
+                            done_now, snap_now = await is_done()
+                            if done_now or snap_now is None:
+                                return
+                            async with rx:
+                                async with anyio.create_task_group() as wtg:
+                                    if settled is not None:
+                                        async def on_settled() -> None:
+                                            await settled.wait()
+                                            wtg.cancel_scope.cancel()
+                                        wtg.start_soon(on_settled)
+
+                                    async def on_bus() -> None:
+                                        try:
+                                            async for ev in rx:
+                                                if ev.get("type") in _READ_EVENTS:
+                                                    d, s = await is_done()
+                                                    if d or s is None:
+                                                        wtg.cancel_scope.cancel()
+                                                        return
+                                        except anyio.EndOfStream:
+                                            pass
+                                        wtg.cancel_scope.cancel()
+                                    wtg.start_soon(on_bus)
+                        finally:
+                            ctx.store.bus.unsubscribe("global", tx)
+                            tx.close()
+
+                with park:
+                    with anyio.move_on_after(limit):
+                        wrote, _ = await until_set(wait_until_done, ctx.user_wrote)
+                waited = max(0, round(time.monotonic() - t0))
+
+        done, f = await is_done()
+        if f is None:
+            return _error(f"No sub-agent called {sub['name']!r} here.")
         outside = await ctx.store.read(lambda c: agent_read_outside(c, sub["id"]))
-        working = f["working"]
+        working = not done
         state = "queued" if f["queued"] else "working" if working else "done"
         lines = [f"{sub['name']}: {state}."]
         if limit:
@@ -220,11 +297,15 @@ class SubAgents:
             lines.append(f"No report yet. Its last words:\n\n{f['last']}")
         else:
             lines.append("No report yet.")
-        return ToolResult(content="\n".join(lines), display={
+        display = {
             "name": sub["name"], "conversation_id": sub["id"], "link": sub["link"],
-            "state": state,
+            "state": state, "working": working,
             # it read text others wrote: so does it now (guard/sources.py)
-            **({"outside": True} if outside else {})})
+            **({"outside": True} if outside else {}),
+        }
+        if limit and working and not wrote:
+            display["timed_out"] = True
+        return ToolResult(content="\n".join(lines), display=display)
 
     @tool(read_only=False, destructive=True)
     async def stop(

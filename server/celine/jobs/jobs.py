@@ -27,6 +27,7 @@ class Handle:
     finishing: anyio.CancelScope | None = None   # its finish as a job, for a Stop
     finished: bool = False              # its row has its end
     promoted: anyio.Event = field(default_factory=anyio.Event)
+    exited: anyio.Event = field(default_factory=anyio.Event)
 
 
 STOPPED_BY = {"user": "{user} stopped it", "turn": "its reply was stopped"}
@@ -55,6 +56,7 @@ class Jobs:
         self.on_end = on_end            # async fn(cid) after a job ended (the dispatcher's)
         self.tg = tg
         self.handles: dict[str, Handle] = {}
+        self._stopping = False
 
     def begin(self, spec, ctx, args, call, turn) -> Handle:
         """Start the step in the job nursery. Runs exactly once, whoever ends up."""
@@ -69,39 +71,46 @@ class Jobs:
         deadline = float(self.cfg.r("job_timeout_seconds"))
         result: ToolResult | None = None
         state = "done"
-        with handle.scope:
-            try:
-                with anyio.fail_after(deadline):
-                    out = await spec.fn(ctx, **args)
-                result = out
-                state = "failed" if out.is_error else "done"
-            except TimeoutError:
-                result = ToolResult(content=f"timed out after {deadline:.0f}s",
-                                    is_error=True)
-                state = "timeout"
-            except Exception as e:
-                log.warning("step raised", exc_info=True,
-                            extra={"event": "job.raised", "job": handle.id,
-                                   "error": type(e).__name__})
-                result = ToolResult(content=f"failed: {type(e).__name__}: {e}",
-                                    is_error=True)
-                state = "failed"
+        try:
+            with handle.scope:
+                try:
+                    with anyio.fail_after(deadline):
+                        out = await spec.fn(ctx, **args)
+                    result = out
+                    state = "failed" if out.is_error else "done"
+                except TimeoutError:
+                    result = ToolResult(content=f"timed out after {deadline:.0f}s",
+                                        is_error=True)
+                    state = "timeout"
+                except Exception as e:
+                    log.warning("step raised", exc_info=True,
+                                extra={"event": "job.raised", "job": handle.id,
+                                       "error": type(e).__name__})
+                    result = ToolResult(content=f"failed: {type(e).__name__}: {e}",
+                                        is_error=True)
+                    state = "failed"
 
-        # an outside scope.cancel() unwinds at __exit__ instead of raising, so result stays unset
-        if handle.scope.cancel_called or result is None:
-            result, state = _stopped(handle, self.cfg.user), "cancelled"
+            # an outside scope.cancel() unwinds at __exit__ instead of raising, so result stays unset
+            if handle.scope.cancel_called or result is None:
+                result, state = _stopped(handle, self.cfg.user), "cancelled"
 
-        # no await between publishing the result and reading the owner
-        handle.result, handle.state = result, state
-        handle.done.set()
-        owner = handle.owner
-        if owner == "job":
-            await handle.promoted.wait()
-            await self._finish(handle)   # in `handles` until its row has its end
-            return
-        self.handles.pop(handle.id, None)   # whoever owns it holds the handle itself
-        if owner is None:
-            handle.owner = "turn"        # the turn is still inside its window
+            # no await between publishing the result and reading the owner
+            handle.result, handle.state = result, state
+            handle.done.set()
+            owner = handle.owner
+            if owner == "job":
+                if self._stopping:
+                    return
+                await handle.promoted.wait()
+                if self._stopping:
+                    return
+                await self._finish(handle)   # in `handles` until its row has its end
+                return
+            if owner is None:
+                handle.owner = "turn"        # the turn is still inside its window
+        finally:
+            self.handles.pop(handle.id, None)
+            handle.exited.set()
 
     async def promote(self, handle: Handle) -> str:
         """The step outlived the wait window: give it a job row so it is visible."""
@@ -118,9 +127,13 @@ class Jobs:
             with anyio.CancelScope() as handle.finishing:
                 await self._finish_as_job(handle)
             if handle.finishing.cancel_called and not handle.finished:
+                if self._stopping:
+                    return
                 handle.result, handle.state = _stopped(handle, self.cfg.user), "cancelled"
                 await self._post(handle, handle.result, "cancelled")
         except Exception as e:
+            if self._stopping:
+                return
             log.warning("job could not be finished",
                         extra={"event": "job.finish_failed", "job": handle.id},
                         exc_info=True)
@@ -200,6 +213,20 @@ class Jobs:
                 await self._stop(handle, "user")
                 n += 1
         return n
+
+    async def stop(self) -> None:
+        """Stop running job coroutines at shutdown while keeping their rows running for
+        the startup sweep."""
+        self._stopping = True
+        live = list(self.handles.values())
+        for h in live:
+            h.scope.cancel()
+            if h.finishing is not None:
+                h.finishing.cancel()
+        with anyio.CancelScope(shield=True):
+            with anyio.move_on_after(2.0):
+                for h in live:
+                    await h.exited.wait()
 
     async def _stop(self, handle: Handle, by: str) -> None:
         handle.stopped_by = by

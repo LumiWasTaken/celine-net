@@ -19,7 +19,7 @@ import anyio
 import sqlite_vec
 
 from ..db.migrate import BUSY_MS, log_path, notebook_db
-from .bus import TOOL_EVENTS, for_pages, lands, place_of
+from .bus import EventBus, TOOL_EVENTS, for_pages, lands, place_of
 from .ids import now
 from .event_types import EVENTS_ADDED
 
@@ -79,9 +79,9 @@ class _Job:
 # loop only queues a write and awaits it; a write that takes long (a lock held by
 # another process, a large prune) holds up the writes behind it, never the loop.
 class Store:
-    def __init__(self, db_path: Path, bus=None, cfg=None):
+    def __init__(self, db_path: Path, bus: EventBus | None = None, cfg=None):
         self.db_path = db_path
-        self.bus = bus
+        self.bus: EventBus = bus if bus is not None else EventBus()
         self.cfg = cfg              # the app's Config: what a tool call's row says (tool_words)
         self.alive = False          # the writer thread runs
         self._pending: list[tuple[str, dict]] = []     # the running write's events
@@ -204,7 +204,12 @@ class Store:
     # the same snapshot; two transactions would let a prune race in between.
     async def read(self, fn: Callable[[sqlite3.Connection], T]) -> T:
         """Run fn in a worker thread inside ONE deferred read transaction."""
+        if self._jobs is None or self._closed:
+            raise RuntimeError("store is not running")
+
         def run() -> T:
+            if self._closed:
+                raise RuntimeError("store is not running")
             try:
                 conn = self._idle.get_nowait()
             except queue.Empty:
@@ -219,7 +224,16 @@ class Store:
                     conn.execute("ROLLBACK")
                 raise
             finally:
-                self._idle.put(conn)
+                if self._closed:
+                    conn.close()
+                else:
+                    self._idle.put(conn)
+                    if self._closed:
+                        while True:
+                            try:
+                                self._idle.get_nowait().close()
+                            except queue.Empty:
+                                break
 
         return await anyio.to_thread.run_sync(run)
 

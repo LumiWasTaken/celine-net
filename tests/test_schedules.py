@@ -1237,3 +1237,33 @@ async def test_a_skipped_runs_time_says_skipped(store, cfg):
         "conversation_id": None, "started_at": None, "finished_at": "2026-10-10T04:00:00+00:00",
         "started_by": "clock", "state": "skipped"}, cfg))
     assert [f["label"] for f in said] == ["Skipped"]
+
+
+async def test_scheduler_wake_during_tick_is_not_lost(store, cfg):
+    """A wake() arriving while tick() is running advances _gen so _sleep(seen) returns at
+    once."""
+    cfg.schedules = {"world": _s("world")}
+    clock = Clock(datetime(2026, 10, 10, 1, tzinfo=UTC))
+    sched = Scheduler(_app(store, cfg), clock)
+    in_tick = anyio.Event()
+    finish_tick = anyio.Event()
+    ticks = 0
+    real_tick = sched.tick
+
+    async def hooked_tick() -> None:
+        nonlocal ticks
+        ticks += 1
+        if ticks == 1:
+            in_tick.set()
+            await finish_tick.wait()
+        await real_tick()
+
+    sched.tick = hooked_tick  # type: ignore[method-assign]
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(sched._loop)
+        await in_tick.wait()
+        sched.wake()
+        finish_tick.set()
+        with anyio.fail_after(1.0):
+            await until(lambda: ticks >= 2)
+        tg.cancel_scope.cancel()

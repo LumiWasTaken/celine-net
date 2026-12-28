@@ -549,3 +549,120 @@ async def test_the_agents_chats_are_one_group_for_the_user(store, cfg):
 def _waiting(rows, c) -> int:
     """How many messages the user's Waiting list holds: the unread of its threads."""
     return sum(t["unread"] for t in rows.threads(c, "user", unread=True, received=True))
+
+
+async def test_intercom_send_wait_true_expands_dispatcher_cap(store, cfg):
+    """Missions blocked in intercom__send(to='user', wait=True) park their workers so a
+    concurrent user chat turn claims a worker and finishes at once."""
+    import json
+    from chat_fixtures import until
+    from celine.backends.base import Done, TextDelta, ToolCallDelta
+    from celine.core.bus import EventBus
+    from celine.conversations import view
+    from celine.skills import Registry
+    from celine.turns.dispatcher import Dispatcher
+    from fake_backend import FakeBackend
+
+    cfg.settings.general["max_concurrent_turns"] = 2
+    reg = Registry()
+    reg.add(IntercomSkill(cfg))
+
+    class MissionWaitBackend(FakeBackend):
+        async def stream(self, messages, tools):
+            last_user = max(i for i, m in enumerate(messages) if m.get("role") == "user")
+            text = messages[last_user]["content"]
+            if isinstance(text, list):
+                text = text[0]["text"]
+            tool_msgs = [m for m in messages[last_user + 1:] if m.get("role") == "tool"]
+            if "hold-for-user" in text and not tool_msgs:
+                yield ToolCallDelta(index=0, id="ic1", name="intercom__send",
+                                    arguments=json.dumps({"to": "user", "text": "Approve?",
+                                                          "wait": True}))
+                yield Done(reason="tool_calls")
+                return
+            yield TextDelta("chat answered")
+            yield Done(reason="stop")
+
+    m1 = await conversations.create(store, "m1", kind="mission")
+    m2 = await conversations.create(store, "m2", kind="mission")
+    chat = await conversations.create(store, "chat", kind="chat")
+
+    async with anyio.create_task_group() as tg:
+        d = Dispatcher(store, cfg, EventBus(), MissionWaitBackend, reg)
+        ic = Intercom(store, d.notify, d.user_wrote)
+        d.intercom = ic
+        app = Services(cfg=cfg, store=store, dispatcher=d, intercom=ic, registry=reg)
+        for s in reg.skills.values():
+            s.app = app
+        await d.start(tg)
+
+        await user_says(store, m1, "hold-for-user 1")
+        await user_says(store, m2, "hold-for-user 2")
+        d.notify()
+        await until(lambda: len(d._parked) == 2, 10)
+        assert d._cap() == 4
+
+        # Both base workers are parked waiting on the user; a new chat turn still runs!
+        await user_says(store, chat, "quick question")
+        d.notify()
+        await until(lambda: store.read(lambda c: c.execute(
+            "SELECT state FROM turns WHERE conversation_id=?", (chat,)
+        ).fetchone()[0] == "done"), 10)
+        snap = await view.snapshot(store, chat)
+        assert [m["content"] for m in snap["messages"] if m["role"] == "assistant"] == [
+            "chat answered"]
+
+        # Unblock both missions by replying
+        ids = await store.read(lambda c: [r[0] for r in c.execute(
+            "SELECT id FROM intercom WHERE to_addr='user' ORDER BY id")])
+        for iid in ids:
+            await ic.send("user", "", "approved", reply_to=iid)
+        await until(lambda: store.read(lambda c: all(
+            r[0] == "done" for r in c.execute(
+                "SELECT state FROM turns WHERE conversation_id IN (?, ?)", (m1, m2)))), 10)
+        assert not d._parked and d._cap() == 2
+        await d.stop()
+        tg.cancel_scope.cancel()
+
+
+async def test_intercom_timer_does_not_lose_wake_during_delivery(store, monkeypatch):
+    """A due message sent while deliver_due() is running wakes _timer immediately on the
+    next pass."""
+    from datetime import datetime, timedelta, timezone
+    from chat_fixtures import until
+    from celine.core.ids import iso
+    from celine.intercom import deliver, service as service_mod
+
+    ic = Intercom(store)
+    target = await conversations.create(store, "target")
+    in_delivery = anyio.Event()
+    proceed = anyio.Event()
+    real_deliver_due = deliver.deliver_due
+    calls = 0
+
+    async def hooked_deliver_due(st):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            in_delivery.set()
+            await proceed.wait()
+        return await real_deliver_due(st)
+
+    monkeypatch.setattr(service_mod.deliver, "deliver_due", hooked_deliver_due)
+
+    # Also ensure next_due returns a far-future timestamp on pass 1 if we hadn't woken,
+    # while a real due message lands mid-deliver_due!
+    far = iso(datetime.now(timezone.utc) + timedelta(hours=5))
+    await ic.send(f"agent:{target}", f"agent:{target}", "later", due_at=far)
+
+    async with anyio.create_task_group() as tg:
+        await ic.run(tg)
+        await in_delivery.wait()
+        soon = iso(datetime.now(timezone.utc) - timedelta(seconds=1))
+        await ic.send(f"agent:{target}", f"agent:{target}", "right now", due_at=soon)
+        proceed.set()
+        await until(lambda: calls >= 2, 2)
+        await until(lambda: store.read(lambda c: c.execute(
+            "SELECT count(*) FROM turns WHERE conversation_id=?", (target,)
+        ).fetchone()[0] == 1), 2)
+        tg.cancel_scope.cancel()

@@ -1,6 +1,7 @@
 """Queue and conversation leases."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 
@@ -48,6 +49,11 @@ class Dispatcher:
         self.ready = None
         self._workers: list[str] = []
         self._active: dict[str, str] = {}        # turn id -> conversation id, while held
+        self._claiming: set[str] = set()         # worker ids inside turns.claim
+        self._parked: dict[str, int] = {}        # turn id -> active synchronous waits
+        self._settling: dict[str, str] = {}      # turn id -> conversation id, while ending
+        self._ending_cids: dict[str, int] = {}   # conversation id -> active ended() calls
+        self._settled: anyio.Event = anyio.Event()
         # how long a restart waits for a step with a side effect to finish before it
         # puts the turn down anyway (read-only steps are not waited for: they run again)
         self.shutdown_grace_seconds = 10.0
@@ -82,14 +88,24 @@ class Dispatcher:
         self._on_end.append(fn)
 
     async def ended(self, cid: str, turn_id: str | None = None) -> None:
-        for fn in self._on_end:
-            try:
-                await fn(cid, turn_id)
-            except Exception:
-                log.exception("end listener failed", extra={"event": "turn.end_failed"})
-        if turn_id is not None:      # a shutdown that cuts this off leaves it for replay_ended
-            await self.store.write(lambda c: c.execute(
-                "UPDATE turns SET ended_hooks=1 WHERE id=?", (turn_id,)))
+        self._ending_cids[cid] = self._ending_cids.get(cid, 0) + 1
+        try:
+            for fn in self._on_end:
+                try:
+                    await fn(cid, turn_id)
+                except Exception:
+                    log.exception("end listener failed", extra={"event": "turn.end_failed"})
+            if turn_id is not None:  # a shutdown that cuts this off leaves it for replay_ended
+                await self.store.write(lambda c: c.execute(
+                    "UPDATE turns SET ended_hooks=1 WHERE id=?", (turn_id,)))
+        finally:
+            left = self._ending_cids.get(cid, 0) - 1
+            if left <= 0:
+                self._ending_cids.pop(cid, None)
+            else:
+                self._ending_cids[cid] = left
+            if turn_id is None:
+                self._mark_settled()
 
     async def replay_ended(self) -> None:
         """At start: the end hooks of turns that ended without running them (the shutdown
@@ -126,11 +142,48 @@ class Dispatcher:
 
     def _cap(self) -> int:
         """max_concurrent_turns (Settings, Advanced), plus one for each turn that waits
-        for the user's answer to a request (approvals.py): a waiting turn takes no slot,
-        so the user's own turn starts beside it."""
-        waits = sum(1 for a in list(self.approvals.waiting.values())
-                    if a.expires is None) if self.approvals is not None else 0
-        return max(1, int(self.cfg.r("max_concurrent_turns"))) + waits
+        for the user's answer to a request (approvals.py) or parks in an external wait:
+        a waiting turn takes no slot, so the user's own turn and sub-agents start beside it."""
+        waiting = list(self.approvals.waiting.values()) if self.approvals is not None else []
+        ask_cids = {cid for a in waiting
+                    if a.expires is None and (cid := getattr(a, "conversation", None))}
+        asks = sum(1 for a in waiting if a.expires is None)
+        parked = sum(1 for tid, n in list(self._parked.items())
+                     if n > 0 and self._active.get(tid) not in ask_cids)
+        return max(1, int(self.cfg.r("max_concurrent_turns"))) + asks + parked
+
+    @contextlib.contextmanager
+    def parked(self, turn_id: str | None = None):
+        """Expand the concurrency cap by at most one per turn while a tool call waits
+        on a sub-agent or the user's reply."""
+        key = turn_id or f"anon:{new_id()}"
+        n = self._parked.get(key, 0) + 1
+        self._parked[key] = n
+        if n == 1:
+            self.resize()
+        try:
+            yield
+        finally:
+            left = self._parked.get(key, 0) - 1
+            if left <= 0:
+                self._parked.pop(key, None)
+                self.notify()
+            else:
+                self._parked[key] = left
+
+    def busy_conversations(self) -> set[str]:
+        """Conversations with a turn running or finishing its end hooks."""
+        return (set(self._active.values())
+                | set(self._settling.values())
+                | set(self._ending_cids))
+
+    def settled_event(self) -> anyio.Event:
+        """Event set and replaced whenever turn or job end hooks finish."""
+        return self._settled
+
+    def _mark_settled(self) -> None:
+        old, self._settled = self._settled, anyio.Event()
+        old.set()
 
     async def stop(self, grace: float | None = None) -> None:
         """Graceful shutdown, before the store closes. Every running turn is cancelled
@@ -141,7 +194,7 @@ class Dispatcher:
         on its own."""
         self._running = False
         self._stopping = True
-        self._wake.set()
+        self.notify()
         held = dict(self._active)
         log.info("shutdown", extra={"event": "shutdown.begin", "turns": len(held)})
         for token in self.tokens.live():
@@ -152,6 +205,8 @@ class Dispatcher:
             if not await self._waiting_on_side_effect():
                 break
             await anyio.sleep(0.05)
+        if self.jobs is not None:
+            await self.jobs.stop()
         await self.work.stop()
         # a turn that returned during the wait wrote nothing terminal: it ends here too
         try:
@@ -218,6 +273,7 @@ class Dispatcher:
         await self.deliver_idle(cid)
         if tid and tid not in self._active:  # it ended here: no worker tells its end
             await self.ended(cid, tid)
+            self._mark_settled()
         return tid
 
     async def deliver_idle(self, cid: str) -> None:
@@ -378,13 +434,19 @@ class Dispatcher:
         if hold == "frozen":            # the unfreeze wakes them (notify)
             await self._wait_for_work(seen)
             return True
-        if self._workers.index(worker_id) >= self._cap():
+        if len(self._active) + len(self._claiming) >= self._cap():
             await self._wait_for_work(seen)
             return True
-        # paused: its own turns wait for a host of its own; a sub-agent or drone whose own
-        # model answers goes on
-        turn = await turns.claim(self.store, worker_id,
-                                 None if hold is None else self.llm.router.answering())
+        self._claiming.add(worker_id)
+        try:
+            # paused: its own turns wait for a host of its own; a sub-agent or drone whose own
+            # model answers goes on
+            turn = await turns.claim(self.store, worker_id,
+                                     None if hold is None else self.llm.router.answering())
+            if turn is not None:
+                self._active[turn["id"]] = turn["conversation_id"]
+        finally:
+            self._claiming.discard(worker_id)
         if turn is None:
             if hold is None:
                 await self._wait_for_work(seen)
@@ -399,11 +461,13 @@ class Dispatcher:
             again = await frozen(self.store) is not None
         except Exception:
             # claimed, not run: back in the queue for the next look
+            self._active.pop(turn["id"], None)
             self.tokens.close(turn["id"])
             await turns.put_down(self.store, [worker_id])
             raise
         if again:
             # frozen while it was claimed: back in the queue
+            self._active.pop(turn["id"], None)
             self.tokens.close(turn["id"])
             await turns.put_down(self.store, [worker_id], reason="frozen", code="frozen")
             await self._wait_for_work()
@@ -411,6 +475,7 @@ class Dispatcher:
         # another idle worker looks too: one notify may have queued several turns
         self.notify()
         if not self._running:          # claimed as the shutdown began
+            self._active.pop(turn["id"], None)
             self.tokens.close(turn["id"])
             await turns.put_down(self.store, [worker_id])
             return False
@@ -443,8 +508,9 @@ class Dispatcher:
             metrics.TURN_CONTEXT.labels(origin).observe(ctx)
 
     async def _run_one(self, turn: dict, worker_id: str, token) -> None:
-        self._active[turn["id"]] = turn["conversation_id"]
+        tid = turn["id"]
         cid = turn["conversation_id"]
+        self._active[tid] = cid
         # its work time, then the room for the last step (runner.run_turn); past it a
         # turn that still runs (a model that hangs) is ended here
         wall = float(self.cfg.r("turn_wall_clock_seconds")) + \
@@ -452,64 +518,76 @@ class Dispatcher:
         origin = metrics.origin_of(turn.get("origin"), None)
         began = time.monotonic()
         try:
-            # a store error here fails this turn like one in the run: it never leaves
-            # the worker
-            await roles.resolve(self.store, self.cfg, cid)
-            label = await conversations.title(self.store, cid) or None
-            kind = await self.store.read(lambda c: (c.execute(
-                "SELECT kind FROM conversations WHERE id=?", (cid,)).fetchone() or [None])[0])
-            origin = metrics.origin_of(turn.get("origin"), kind)
-            metrics.TURNS_STARTED.labels(origin).inc()
-            with anyio.move_on_after(wall) as clock:
-                run = await self.store.read(lambda c: self.run_binding(c, cid)) \
-                    if self.run_binding is not None else None
-                backend = await self._cli_backend(cid, clock) or \
-                    self._backend_for(turn, token, clock, label, run)
-                await run_turn(turn, self.store, self.cfg, backend, self.bus,
-                               token, self.registry, self.jobs, clock)
-            if clock.cancelled_caught:
-                token.cancel()
-                await turns.fail_if_active(
-                    self.store, turn["id"], turn["conversation_id"],
-                    f"exceeded turn_wall_clock_seconds and last_step_seconds ({wall:.0f}s)",
-                    "wall_clock")
-                log.warning("turn hit the wall clock",
-                            extra={"event": "turn.wall_clock", "turn": turn["id"]})
-        except Exception as e:
+            try:
+                # a store error here fails this turn like one in the run: it never leaves
+                # the worker
+                await roles.resolve(self.store, self.cfg, cid)
+                label = await conversations.title(self.store, cid) or None
+                kind = await self.store.read(lambda c: (c.execute(
+                    "SELECT kind FROM conversations WHERE id=?", (cid,)).fetchone() or [None])[0])
+                origin = metrics.origin_of(turn.get("origin"), kind)
+                metrics.TURNS_STARTED.labels(origin).inc()
+                with anyio.move_on_after(wall) as clock:
+                    run = await self.store.read(lambda c: self.run_binding(c, cid)) \
+                        if self.run_binding is not None else None
+                    backend = await self._cli_backend(cid, clock) or \
+                        self._backend_for(turn, token, clock, label, run)
+                    await run_turn(turn, self.store, self.cfg, backend, self.bus,
+                                   token, self.registry, self.jobs, clock)
+                if clock.cancelled_caught:
+                    token.cancel()
+                    await turns.fail_if_active(
+                        self.store, tid, cid,
+                        f"exceeded turn_wall_clock_seconds and last_step_seconds ({wall:.0f}s)",
+                        "wall_clock")
+                    log.warning("turn hit the wall clock",
+                                extra={"event": "turn.wall_clock", "turn": tid})
+            except Exception as e:
+                if self._stopping:
+                    raise
+                log.exception("turn crashed", extra={"event": "turn.crashed",
+                                                    "turn": tid})
+                await turns.fail_if_active(self.store, tid, cid,
+                                           f"internal error ({type(e).__name__})", "crash")
+            finally:
+                if not self._stopping:
+                    self._settling[tid] = cid
+                self._active.pop(tid, None)
+                if not self._stopping:
+                    self.notify()
+                self.tokens.close(tid)
+                if self.llm is not None:
+                    self.llm.forget_turn(tid)
+                if self.jobs is not None:        # a call the turn's end cut off is stopped
+                    await self.jobs.cancel_for_turn(tid)
             if self._stopping:
-                raise
-            log.exception("turn crashed", extra={"event": "turn.crashed",
-                                                "turn": turn["id"]})
-            await turns.fail_if_active(self.store, turn["id"], turn["conversation_id"],
-                                       f"internal error ({type(e).__name__})", "crash")
+                return
+            try:
+                try:
+                    await self._count(tid, origin, time.monotonic() - began)
+                    # what reached the conversation after the turn's last step lands now
+                    await self.deliver_idle(cid)
+                    await self.ended(cid, tid)
+                finally:
+                    self._settling.pop(tid, None)
+                    self._mark_settled()
+                # a chat whose turn ended with its answer: its next prompt is made ready
+                # while the user reads (a work item, so this turn is over now)
+                if await self.store.read(lambda c: c.execute(
+                        "SELECT 1 FROM turns t JOIN conversations cv ON cv.id = t.conversation_id "
+                        "WHERE t.id=? AND t.state='done' AND cv.kind='chat' AND cv.agent_of IS NULL",
+                        (tid,)).fetchone()):
+                    await self.work.put("compact", {"conversation_id": cid}, conversation_id=cid,
+                                        unique=True)
+                # a work item: a title waits behind every turn in the model queue
+                if not await conversations.title(self.store, cid):
+                    await self.work.put("title", {"conversation_id": cid}, conversation_id=cid,
+                                        unique=True)
+            except Exception:
+                if self._stopping:
+                    raise
+                log.exception("turn end failed", extra={"event": "turn.after_failed",
+                                                        "turn": tid})
         finally:
-            self._active.pop(turn["id"], None)
-            self.tokens.close(turn["id"])
-            if self.llm is not None:
-                self.llm.forget_turn(turn["id"])
-            if self.jobs is not None:        # a call the turn's end cut off is stopped
-                await self.jobs.cancel_for_turn(turn["id"])
-        if self._stopping:
-            return
-        try:
-            await self._count(turn["id"], origin, time.monotonic() - began)
-            # what reached the conversation after the turn's last step lands now
-            await self.deliver_idle(cid)
-            await self.ended(cid, turn["id"])
-            # a chat whose turn ended with its answer: its next prompt is made ready
-            # while the user reads (a work item, so this turn is over now)
-            if await self.store.read(lambda c: c.execute(
-                    "SELECT 1 FROM turns t JOIN conversations cv ON cv.id = t.conversation_id "
-                    "WHERE t.id=? AND t.state='done' AND cv.kind='chat' AND cv.agent_of IS NULL",
-                    (turn["id"],)).fetchone()):
-                await self.work.put("compact", {"conversation_id": cid}, conversation_id=cid,
-                                    unique=True)
-            # a work item: a title waits behind every turn in the model queue
-            if not await conversations.title(self.store, cid):
-                await self.work.put("title", {"conversation_id": cid}, conversation_id=cid,
-                                    unique=True)
-        except Exception:
-            if self._stopping:
-                raise
-            log.exception("turn end failed", extra={"event": "turn.after_failed",
-                                                    "turn": turn["id"]})
+            if self._settling.pop(tid, None) is not None:
+                self._mark_settled()

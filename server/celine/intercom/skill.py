@@ -5,8 +5,11 @@ A message to itself with a time is a reminder. The agent's instructions list wha
 it, the announcements standing now, what it scheduled, and its sub-agents."""
 from __future__ import annotations
 
+import contextlib
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
+
+import anyio
 
 from .. import homes
 from ..attachments import draft_of, agent_file
@@ -31,6 +34,27 @@ def _short(text: str) -> str:
     if len(text) > TEXT_MAX:
         text = text[:TEXT_MAX].rstrip() + "..."
     return text if text.endswith((".", "!", "?")) else text + "."
+
+
+async def _wait_sent_or_wrote(sent_ev: anyio.Event, user_wrote) -> bool:
+    if user_wrote is None:
+        await sent_ev.wait()
+        return False
+    wrote = False
+    async with anyio.create_task_group() as tg:
+        async def on_wrote() -> None:
+            nonlocal wrote
+            await user_wrote.wait()
+            wrote = True
+            tg.cancel_scope.cancel()
+
+        async def on_sent() -> None:
+            await sent_ev.wait()
+            tg.cancel_scope.cancel()
+
+        tg.start_soon(on_wrote)
+        tg.start_soon(on_sent)
+    return wrote
 
 
 class IntercomSkill:
@@ -329,7 +353,22 @@ class IntercomSkill:
                 "WHERE d.conversation_id=? AND i.from_addr='user' AND i.id>? AND "
                 "i.cancelled_at IS NULL ORDER BY i.id LIMIT 1", (cid, iid)).fetchone())
             return r[0] if r else None
-        got = await self.app.intercom.wait_for(answer, limit)
+
+        got = await answer()
+        if got is None and limit > 0:
+            dispatcher = getattr(self.app, "dispatcher", None)
+            park = (dispatcher.parked(ctx.turn_id)
+                    if hasattr(dispatcher, "parked") else contextlib.nullcontext())
+            ic = self.app.intercom
+            with park:
+                with anyio.move_on_after(limit):
+                    while True:
+                        sent = ic._sent
+                        if (got := await answer()) is not None:
+                            break
+                        if await _wait_sent_or_wrote(sent, ctx.user_wrote):
+                            got = await answer()
+                            break
         return f" {user} answered (#{got})." if got else \
             f" {user} did not answer within {limit} s; their answer comes in as a message."
 

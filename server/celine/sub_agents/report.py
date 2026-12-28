@@ -197,28 +197,27 @@ async def _report(services, cid: str) -> None:
     if f is None:
         return
     from .skill import announce
+    if f["reply_to"] is not None and services.intercom is not None:
+        text = f["text"] or ("" if f["reason"] and f["reason"] != f["state"] else "(it wrote nothing)")
+        shown_text, shown, total = tokens.cut_to(text, f["cap"])
+        if shown < total:
+            text = f"{shown_text}\n\n{CUT}"
+        # one blank line between the head and the answer, however many lines it starts with
+        answer = text.lstrip("\n")
+        reason = f["reason"] if f["reason"] != f["state"] else ""   # "stopped" says the head again
+        if reason:
+            reason, shown, total = tokens.cut_to(reason, REASON_TOKENS)
+            reason += f"\n\n{CUT}" if shown < total else ""
+            answer = f"{answer.rstrip()}\n\n{reason}" if answer.strip() else reason
+        text = f"{head(f['name'], f['state'], f['work'])}\n\n{answer}"
+        # a sub-agent that was stopped reports without waking its parent: the parent
+        # stopped it (its Stop cascades) or knows, and a Stop must stick
+        sent = await services.intercom.send(
+            f"agent:{cid}", f"agent:{f['parent']}", text, kind="report",
+            reply_to=f["reply_to"], data={"state": f["state"], "work": f["work"], **({"outside": {
+                "source": f"sub-agent {f['name'] or ''}".strip(), "by": None}}
+                if f["outside"] else {})}, wake=not f["stopped"],
+            only_if=lambda c: quiet(c, cid) and asked(c, cid, f["parent"]) == f["reply_to"])
+        if sent is not None:
+            metrics.SUB_AGENTS_FINISHED.labels(f["state"]).inc()
     await announce(services, cid)
-    if f["reply_to"] is None:
-        return
-    text = f["text"] or ("" if f["reason"] and f["reason"] != f["state"] else "(it wrote nothing)")
-    shown_text, shown, total = tokens.cut_to(text, f["cap"])
-    if shown < total:
-        text = f"{shown_text}\n\n{CUT}"
-    # one blank line between the head and the answer, however many lines it starts with
-    answer = text.lstrip("\n")
-    reason = f["reason"] if f["reason"] != f["state"] else ""   # "stopped" says the head again
-    if reason:
-        reason, shown, total = tokens.cut_to(reason, REASON_TOKENS)
-        reason += f"\n\n{CUT}" if shown < total else ""
-        answer = f"{answer.rstrip()}\n\n{reason}" if answer.strip() else reason
-    text = f"{head(f['name'], f['state'], f['work'])}\n\n{answer}"
-    # a sub-agent that was stopped reports without waking its parent: the parent
-    # stopped it (its Stop cascades) or knows, and a Stop must stick
-    sent = await services.intercom.send(
-        f"agent:{cid}", f"agent:{f['parent']}", text, kind="report",
-        reply_to=f["reply_to"], data={"state": f["state"], "work": f["work"], **({"outside": {
-            "source": f"sub-agent {f['name'] or ''}".strip(), "by": None}}
-            if f["outside"] else {})}, wake=not f["stopped"],
-        only_if=lambda c: quiet(c, cid) and asked(c, cid, f["parent"]) == f["reply_to"])
-    if sent is not None:
-        metrics.SUB_AGENTS_FINISHED.labels(f["state"]).inc()

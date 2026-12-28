@@ -137,6 +137,15 @@ async def start(services, body: MissionIn, by: str | None = None) -> str:
     brief = body.brief.strip()
     if not brief:
         raise CelineError("bad_request", "Instructions are required.", 400)
+    if by is not None:
+        nested = await store.read(lambda c: c.execute(
+            "SELECT 1 FROM conversations WHERE id=? AND (agent_of IS NOT NULL OR "
+            "kind IN ('agent', 'mission') OR EXISTS(SELECT 1 FROM missions WHERE "
+            "conversation_id=?))", (by, by)).fetchone())
+        if nested is not None:
+            raise CelineError("refused",
+                              "A mission cannot be started from a mission or sub-agent.",
+                              409)
     await _conversation_exists(store, body.report_to)
     from ..settings import conversations as conv_settings
     chosen = conv_settings.validate(cfg.settings, getattr(services, "registry", None),

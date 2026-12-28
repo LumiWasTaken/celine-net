@@ -82,9 +82,9 @@ async def test_while_paused_the_agents_servers_are_asked_only_while_one_of_its_t
     waits = d._wait_for_work
     idle: list[int] = []
 
-    async def counted_wait():
+    async def counted_wait(seen=None):
         idle.append(1)
-        await waits()
+        await waits(seen)
     d._wait_for_work = counted_wait
     cid = await conversations.create(store)
     async with anyio.create_task_group() as tg:

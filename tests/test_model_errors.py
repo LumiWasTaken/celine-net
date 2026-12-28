@@ -190,3 +190,37 @@ async def test_an_overflow_from_ollama_is_an_error_with_the_servers_numbers(monk
         [ev async for ev in b.stream([{"role": "user", "content": "hi"}], [])]
     assert e.value.code == "context_overflow"
     assert (e.value.n_prompt_tokens, e.value.n_ctx) == (13301, 4096)
+
+
+async def test_clean_stream_eof_without_terminal_marker_fails_all_three_backends(monkeypatch):
+    """OpenAI, Ollama and Anthropic all reject a 200 stream that closes cleanly before its
+    terminal marker with the same BackendError sentence."""
+    from celine.backends.anthropic import AnthropicBackend
+
+    openai_b = _backend(monkeypatch, lambda r: httpx.Response(
+        200, text='data: {"choices": [{"delta": {"content": "part"}}]}\n\n',
+        headers={"content-type": "text/event-stream"}))
+    assert str(await _fails(openai_b)) == (
+        "llama-swap at gpu:8080 closed the stream before finishing the reply.")
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: REAL(transport=httpx.MockTransport(
+        lambda r: httpx.Response(200, text='{"message": {"content": "part"}, "done": false}\n')),
+        **kw))
+    ollama_b = OllamaBackend(BackendConfig(
+        id="far/m", kind="ollama", label="Ollama", base_url="http://far:11434/v1",
+        model="m", params={}, raw={}), timeout=30.0)
+    assert str(await _fails(ollama_b)) == (
+        "Ollama at far:11434 closed the stream before finishing the reply.")
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: REAL(transport=httpx.MockTransport(
+        lambda r: httpx.Response(
+            200,
+            text='event: message_start\ndata: {"type": "message_start", "message": {"id": "m1"}}\n\n',
+            headers={"content-type": "text/event-stream"})),
+        **kw))
+    anthropic_b = AnthropicBackend(BackendConfig(
+        id="a/c", kind="anthropic", label="Anthropic",
+        base_url="https://api.anthropic.com/v1", model="c", params={"max_tokens": 256},
+        raw={"provider_kind": "anthropic"}, _api_key="sk-test"), timeout=30.0)
+    assert str(await _fails(anthropic_b)) == (
+        "Anthropic at api.anthropic.com closed the stream before finishing the reply.")

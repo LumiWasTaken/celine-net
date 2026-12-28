@@ -178,3 +178,62 @@ async def test_start_chat_is_only_offered_away_from_the_user(
     bg = await conversations.for_trigger(store, "trigger:mail.new", "mail.new")
     assert await skill.offered_in(store, chat) == {"send", "read", "cancel"}
     assert await skill.offered_in(store, bg) is True
+
+
+async def test_failing_trigger_watch_does_not_kill_sibling_watchers_or_scheduler(
+        store, tmp_path, monkeypatch, caplog):
+    """One broken Watch directory or bad format string logs an error and leaves sibling
+    Watch triggers and Scheduler alive in the shared task group."""
+    from datetime import datetime, timezone
+    import watchfiles
+    from celine.schedules import Schedule
+    from celine.schedules.runs import Scheduler
+
+    bad_dir = tmp_path / "restricted"
+    good_dir = tmp_path / "inbox"
+    bad_dir.mkdir()
+    good_dir.mkdir()
+
+    skill = SimpleNamespace(name="files", triggers=(
+        Watch("broken", str(bad_dir), ("added",), "{path}", debounce=0.1,
+              label="Broken", about="Broken watch."),
+        Watch("good", str(good_dir), ("added",), "{path} ({event})", debounce=0.1,
+              label="Good", about="Good watch."),
+    ))
+    registry = SimpleNamespace(skills={"files": skill})
+    cfg = boot.load()
+    cfg.settings.features["done"] = True
+    cfg.settings.triggers = {"broken": {"on": True}, "good": {"on": True}}
+    cfg.schedules = {"ping": Schedule("ping", "Ping", "0 2 * * *", "Go.")}
+
+    release_good = anyio.Event()
+    good_delivered = anyio.Event()
+
+    async def awatch(path, **_):
+        if str(path) == str(bad_dir):
+            raise OSError("permission denied")
+        await release_good.wait()
+        yield {(watchfiles.Change.added, str(good_dir / "note.txt"))}
+        good_delivered.set()
+
+    monkeypatch.setattr(watchfiles, "awatch", awatch)
+    app = _app(store, cfg, registry)
+    app.llm = None
+    app.dispatcher = None
+    sched = Scheduler(app, lambda: datetime(2026, 10, 10, 3, tzinfo=timezone.utc))
+
+    with caplog.at_level(logging.ERROR, logger="celine.triggers"):
+        async with anyio.create_task_group() as tg:
+            await Triggers(app).run(tg)
+            await sched.run(tg)
+            await until(lambda: any(
+                r.__dict__.get("event") == "trigger.watch_failed" for r in caplog.records
+            ), 2)
+            release_good.set()
+            await good_delivered.wait()
+            await until(lambda: store.read(lambda c: c.execute(
+                "SELECT count(*) FROM conversations WHERE trigger_key='trigger:good'"
+            ).fetchone()[0] == 1), 2)
+            run = await sched.run_now("ping")
+            assert run["schedule"] == "ping"
+            tg.cancel_scope.cancel()

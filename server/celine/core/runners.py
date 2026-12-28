@@ -82,3 +82,12 @@ class Runners(dict[str, Runner]):
                     await r.start()
                 else:
                     await r.start()
+
+    async def stop_all(self) -> None:
+        """Stop every running runner at shutdown without clearing persisted state."""
+        lock = getattr(self, "_lock", None)
+        if lock is None:
+            lock = self._lock = anyio.Lock()
+        async with lock:
+            for r in self.values():
+                await r.stop()

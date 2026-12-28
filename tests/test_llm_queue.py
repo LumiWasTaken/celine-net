@@ -1036,3 +1036,56 @@ async def test_next_model_when_full_off_holds_a_call_with_a_fallback_on_its_prov
         await collect(llm.bind(role="small", priority=B, token=token, emit=emit))
     assert waits[-1]["message"] == "main reached its 1 request this hour."
     assert nets["far/small"].calls == 0 and nets["main/big"].calls == 1
+
+
+def test_nested_paused_clocks_restore_finite_deadline(monkeypatch):
+    """Overlapping paused() scopes refcount per clock and restore original_deadline +
+    elapsed wait once the outermost scope exits."""
+    import math
+    from celine.backends import llm as llm_mod
+    from celine.backends.llm import HeldClock, _PAUSED_CLOCKS, paused
+
+    fake_now = [10.0]
+    monkeypatch.setattr(llm_mod, "time", SimpleNamespace(monotonic=lambda: fake_now[0]))
+    turn = SimpleNamespace(deadline=100.0)
+    run = HeldClock(50.0, lambda: fake_now[0])
+
+    with paused(turn, run):
+        assert turn.deadline == math.inf and run._held == 1
+        fake_now[0] += 5.0
+        with paused(turn, run):
+            assert turn.deadline == math.inf and run._held == 2
+            fake_now[0] += 7.0
+        # Still inside outer paused(): remains paused
+        assert turn.deadline == math.inf and run._held == 1
+        fake_now[0] += 3.0
+
+    assert math.isfinite(turn.deadline)
+    assert turn.deadline == pytest.approx(115.0)
+    assert run._held == 0 and run.left() == pytest.approx(50.0)
+    assert id(turn) not in _PAUSED_CLOCKS
+
+
+def test_paused_cleans_up_if_run_hold_raises(monkeypatch):
+    """If run.hold() raises on entry, paused() restores turn.deadline and removes
+    id(turn) from _PAUSED_CLOCKS."""
+    from celine.backends import llm as llm_mod
+    from celine.backends.llm import _PAUSED_CLOCKS, paused
+
+    fake_now = [20.0]
+    monkeypatch.setattr(llm_mod, "time", SimpleNamespace(monotonic=lambda: fake_now[0]))
+    turn = SimpleNamespace(deadline=80.0)
+
+    class BrokenRun:
+        def hold(self) -> None:
+            raise RuntimeError("changed callback failed")
+
+        def release(self) -> None:
+            raise AssertionError("release should not run when hold failed")
+
+    with pytest.raises(RuntimeError, match="changed callback failed"):
+        with paused(turn, BrokenRun()):  # type: ignore[arg-type]
+            pass
+
+    assert turn.deadline == pytest.approx(80.0)
+    assert id(turn) not in _PAUSED_CLOCKS

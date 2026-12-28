@@ -245,11 +245,19 @@ async def test_only_a_mission_carries_missions_update(store):
         carried = await loads.select(store, cfg, registry, cid, None)
         return (await _specs(registry, store, cid, carried))[0]
     plain = await conversations.create(store, "Look around")
-    assert "missions__update" not in await tools(plain)
+    plain_names = await tools(plain)
+    assert "missions__start" in plain_names
+    assert "missions__update" not in plain_names
+    assert "missions__wait" not in plain_names
     cid = await conversations.create(store, "Prices", kind="mission")
     await missions.create(store, cid, {"name": "Prices", "terminal": "prices",
                                        "brief": "g"})
-    assert "missions__update" in await tools(cid)
+    names = await tools(cid)
+    assert "missions__update" in names
+    assert "missions__wait" in names
+    assert "missions__list" in names
+    assert "missions__read" in names
+    assert "missions__start" not in names
 
 
 @pytest.mark.anyio

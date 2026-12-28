@@ -179,31 +179,37 @@ def paused(clock, run: HeldClock | None = None):
         if c is not None and id(c) not in seen:
             seen.add(id(c))
             clocks.append(c)
+    pushed: list[Any] = []
+    held_run = False
     t0 = time.monotonic()
-    for c in clocks:
-        cid = id(c)
-        entry = _PAUSED_CLOCKS.get(cid)
-        if entry is None:
-            _PAUSED_CLOCKS[cid] = [1, c.deadline, t0]
-            c.deadline = math.inf
-        else:
-            entry[0] += 1
-    if run is not None:
-        run.hold()
     try:
-        yield
-    finally:
-        now_t = time.monotonic()
         for c in clocks:
             cid = id(c)
             entry = _PAUSED_CLOCKS.get(cid)
-            if entry is not None:
-                entry[0] -= 1
-                if entry[0] <= 0:
-                    _PAUSED_CLOCKS.pop(cid, None)
-                    c.deadline = entry[1] + (now_t - entry[2])
+            if entry is None:
+                _PAUSED_CLOCKS[cid] = [1, c.deadline, t0]
+                c.deadline = math.inf
+            else:
+                entry[0] += 1
+            pushed.append(c)
         if run is not None:
-            run.release()
+            run.hold()
+            held_run = True
+        yield
+    finally:
+        try:
+            if held_run and run is not None:
+                run.release()
+        finally:
+            now_t = time.monotonic()
+            for c in pushed:
+                cid = id(c)
+                entry = _PAUSED_CLOCKS.get(cid)
+                if entry is not None:
+                    entry[0] -= 1
+                    if entry[0] <= 0:
+                        _PAUSED_CLOCKS.pop(cid, None)
+                        c.deadline = entry[1] + (now_t - entry[2])
 
 
 def endpoint_key(backend) -> str:

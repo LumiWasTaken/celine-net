@@ -43,7 +43,7 @@ PLACES: dict[str, frozenset[str]] = {
     "routines": _WORK,
     "me": _WORK,
     "settings": _WORK,
-    # missions__list everywhere, the rest in a mission (Missions.offered_in)
+    # missions__start from chat or background; missions__update and missions__wait inside a mission
     "missions": _WORK,
 }
 
