@@ -1,4 +1,6 @@
 # never in an image: your data, secrets, local environments, build output
+/data/
+/user-plugins/
 var/
 .env
 .env.*

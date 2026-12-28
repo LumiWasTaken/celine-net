@@ -164,7 +164,7 @@ def test_the_doctors_connector_line_says_the_connections_words(monkeypatch):
         500, text="journal locked"))
     s = SimpleNamespace(id="discord", url="http://127.0.0.1:8768/mcp", headers={})
     assert ops._connector(s) == (False, "discord: the connection returned 500: journal locked "
-                                        "(is its clients file the app's keys/connector-clients?)")
+                                        "(is its clients file the app's keys-public/connectors/connector-clients?)")
 
 
 def test_a_qr_code_the_connection_cannot_give_says_its_words(world):

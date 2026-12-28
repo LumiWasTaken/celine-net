@@ -1,9 +1,9 @@
 # Development without Docker for the app: its boxes and the search engine in containers,
-# the app on the host (./start.sh). The app's first start makes var/keys/ (keys.py); this
-# file hands the boxes those files instead of the volume's and publishes the ports on
-# loopback (the shellbox 8770, the browser 8771 and its screen 5900, SearXNG 8888). With
-# no app container to wait for and to make the volume's folders, its home is a volume of
-# its own, `home`, which Docker fills from the image (its home, its own):
+# the app on the host (./start.sh). The app's first start writes var/keys/ and
+# var/keys-public/ (keys.py); this file mounts var/keys-public/<service> into the boxes
+# and SearXNG and publishes the ports on loopback (the shellbox 8770, the browser 8771
+# and its screen 5900, SearXNG 8888). Its home is a named volume, `home`, which Docker
+# fills from the image:
 #
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d shellbox browser searxng
 #   ./start.sh
@@ -19,28 +19,33 @@ services:
       - "127.0.0.1:8770:8770"
     environment:
       SHELLBOX_LLM_URL: http://host.docker.internal:${CELINE_PORT:-8766}/llm
+      SHELLBOX_KEY_HASH_FILE: /etc/celine-keys/shellbox/shell.hash
+      SHELLBOX_LLM_KEY_FILE: /etc/celine-keys/shellbox/shellbox-llm.key
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - home:/home/celine
-      - ./var/keys/shell.hash:/etc/shellbox/key.hash:ro
-      - ./var/keys/shellbox-llm.key:/etc/shellbox/llm.key:ro
+      - ./var/keys-public/shellbox:/etc/celine-keys/shellbox:ro
 
   browser:
     depends_on: !reset {}
     ports:
       - "127.0.0.1:8771:8771"
       - "127.0.0.1:5900:5900"
+    environment:
+      BROWSER_KEY_HASH_FILE: /etc/celine-keys/browser/browser.hash
     volumes:
       - home:/home/celine
-      - ./var/keys/browser.hash:/etc/browser/key.hash:ro
+      - ./var/keys-public/browser:/etc/celine-keys/browser:ro
 
   searxng:
     depends_on: !reset {}
     ports:
       - "127.0.0.1:8888:8080"
+    environment:
+      SEARXNG_SETTINGS_PATH: /etc/celine-keys/searxng/settings.yml
     volumes:
-      - ./var/keys/searxng-settings.yml:/etc/searxng/settings.yml:ro
+      - ./var/keys-public/searxng:/etc/celine-keys/searxng:ro
 
 volumes:
   home:

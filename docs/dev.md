@@ -14,8 +14,8 @@ Set the provider in Settings, Models (any OpenAI-compatible server works for the
 
 ## Boxes
 
-The first start writes `var/keys/` (`server/celine/keys.py`): the stack's keys, the boxes' hash files, the connectors' clients file and SearXNG's settings; `celine keys [dir]` does the same by hand.
-`docker-compose.dev.yml` runs its shellbox, browser and SearXNG in containers on those files and publishes them on loopback (8770, 8771 and 5900, 8888):
+The first start writes `var/keys/` (private `*.key` files) and `var/keys-public/` (per-service verifiers: `shellbox/`, `browser/`, `connectors/` and `searxng/`, `server/celine/keys.py`); `celine keys [dir]` does the same by hand.
+`docker-compose.dev.yml` mounts `var/keys-public/<service>` read-only into `shellbox`, `browser` and `searxng` and publishes them on loopback (8770, 8771 and 5900, 8888):
 `docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d shellbox browser searxng`, then `./start.sh`.
 `CELINE_SHELL_URL`, `CELINE_BROWSER_URL` and `CELINE_SEARXNG_URL` fill an address until you save that address in Settings, Features; with neither the app looks at those ports (`settings/services.py` DEFAULTS) and Setup offers each box it finds with that address filled in.
 The shellbox calls the app's model proxy on `CELINE_PORT` (default 8766): export it in the shell that runs the compose when the app runs on another port (`./start.sh --port N` is the same as `CELINE_PORT=N`).

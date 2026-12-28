@@ -860,7 +860,7 @@ background and only write rows; a closed gate still holds) or `on` (Enforce).
   `api/approvals.py`). No tool, model, intercom message or Bastet's chat holds one.
 - The agent's tools cannot reach the rule file, the database, the decisions, passes or freezes:
   file tools resolve every path inside their root, and the shellbox and the browser see
-  only the shellbox folder of the data volume.
+  only the shellbox folder (./data/shellbox).
 - One chokepoint: a tool's function runs only in `turns/tools.py` and the jobs it hands a
   step to. Sub-agents, routines, missions and MCP tools are turns or tools like its own.
 

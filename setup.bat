@@ -5,6 +5,9 @@ title celine-net Launcher ^& Setup
 
 set "ALL_PROFILES=--profile web --profile shellbox --profile shellbox-reset --profile browser --profile discord --profile whatsapp --profile reranker"
 set "CLI_CMD=%~1"
+set "ENV_DATA_DIR=%CELINE_DATA_DIR%"
+set "ENV_IMAGES=%CELINE_IMAGES%"
+set "ENV_TAG=%CELINE_TAG%"
 
 echo.
 echo ========================================================
@@ -45,7 +48,7 @@ exit /b 1
 :winget_docker
 where winget >nul 2>nul
 if errorlevel 1 (
-    echo winget is not available. Opening the download page instead...
+    echo winget is not available. Opening the download page...
     start "" "https://www.docker.com/products/docker-desktop/"
     pause
     exit /b 1
@@ -92,14 +95,14 @@ docker info >nul 2>nul
 if errorlevel 1 goto :wait_daemon_loop
 echo Docker engine is ready.
 
-:: ---- 3. Ensure Linux containers & Engine >= 26 & Compose v2 -----------------
+:: ---- 3. Ensure Linux containers & Engine >= 20 & Compose v2 -----------------
 :check_os_type
 set "DK_OS="
 for /f "usebackq delims=" %%o in (`docker info --format "{{.OSType}}" 2^>nul`) do set "DK_OS=%%o"
 if /i "%DK_OS%"=="linux" goto :check_version
 
 echo.
-echo [!] Docker Desktop is currently set to "%DK_OS%" containers instead of "linux" containers.
+echo [!] Docker Desktop is currently set to "%DK_OS%" containers; Linux containers are required.
 echo     Right-click the Docker whale icon in the Windows system tray (bottom right)
 echo     and click "Switch to Linux containers...".
 echo.
@@ -112,8 +115,8 @@ goto :check_os_type
 set "DK_VER="
 for /f "usebackq tokens=1 delims=." %%v in (`docker version --format "{{.Server.Version}}" 2^>nul`) do set "DK_VER=%%v"
 if defined DK_VER (
-    if %DK_VER% lss 26 (
-        echo [!] Your Docker Engine version is %DK_VER% ^(needs Docker Engine 26 or newer^).
+    if %DK_VER% lss 20 (
+        echo [!] Your Docker Engine version is %DK_VER% ^(needs Docker Engine 20 or newer^).
         echo     Open Docker Desktop -^> Check for updates, update it, and run setup.bat again.
         pause
         exit /b 1
@@ -253,6 +256,11 @@ if errorlevel 1 (
 
 :do_start_only
 call :load_env
+call :migrate_volume
+if errorlevel 1 (
+    if "%CLI_CMD%"=="" pause
+    exit /b 1
+)
 echo.
 echo Starting celine-net and waiting for health checks...
 docker compose up -d --remove-orphans --wait --wait-timeout 90
@@ -305,11 +313,12 @@ if "%CLI_CMD%"=="" pause
 goto :menu
 
 :do_reset
+call :load_env
 echo.
 echo ========================================================
 echo   WARNING: FACTORY RESET
 echo ========================================================
-echo This will permanently delete ALL celine-net Docker volumes:
+echo This will permanently delete ALL celine-net data in %DATA_DIR% ^(and any legacy Docker volume^):
 echo   - All chats, memories/notebook, and documents
 echo   - All saved settings, API keys, and passkeys/passwords
 echo   - Linked WhatsApp / Discord sessions and shellbox files
@@ -322,8 +331,19 @@ if not "%CONFIRM_RESET%"=="RESET" (
     goto :menu
 )
 echo.
-echo Stopping containers and deleting volumes...
+echo Stopping containers and wiping data...
 docker compose %ALL_PROFILES% down -v --remove-orphans
+for %%i in ("%DATA_DIR%") do set "ABS_DATA=%%~fi"
+if exist "%ABS_DATA%" (
+    set "HELPER=%IMAGES_VAL%/celine-app:%TAG_VAL%"
+    docker image inspect "%HELPER%" >nul 2>nul
+    if errorlevel 1 set "HELPER=alpine:3.24.2"
+    docker run --rm -u 0:0 -v "%ABS_DATA%:/dst" --entrypoint sh "%HELPER%" -c "find /dst -mindepth 1 -delete 2>/dev/null || true" >nul 2>nul
+    rmdir /s /q "%ABS_DATA%" 2>nul
+)
+call :detect_project PROJ
+for /f "usebackq delims=" %%v in (`docker volume ls -q --filter "label=com.docker.compose.project=%PROJ%" --filter "label=com.docker.compose.volume=data" 2^>nul`) do docker volume rm "%%v" >nul 2>nul
+docker volume rm "%PROJ%_data" >nul 2>nul
 if exist ".env" del /f /q ".env"
 echo Everything wiped cleanly. Starting fresh setup...
 set "APP_PORT=8766"
@@ -354,11 +374,20 @@ set "CUR_PROFILES="
 set "PUBLISH_RAW=127.0.0.1:8766"
 set "APP_PORT=8766"
 set "TZ_VAL="
+set "DATA_DIR=%ENV_DATA_DIR%"
+if not defined DATA_DIR set "DATA_DIR=data"
+set "IMAGES_VAL=%ENV_IMAGES%"
+if not defined IMAGES_VAL set "IMAGES_VAL=ghcr.io/lumiwastaken/celine-net"
+set "TAG_VAL=%ENV_TAG%"
+if not defined TAG_VAL set "TAG_VAL=latest"
 if not exist ".env" exit /b 0
 for /f "usebackq eol=# tokens=1,* delims==" %%a in (".env") do (
     if /i "%%a"=="COMPOSE_PROFILES" set "CUR_PROFILES=%%b"
     if /i "%%a"=="CELINE_PUBLISH" if not "%%b"=="" set "PUBLISH_RAW=%%b"
     if /i "%%a"=="TZ" if not "%%b"=="" set "TZ_VAL=%%b"
+    if /i "%%a"=="CELINE_DATA_DIR" if not defined ENV_DATA_DIR if not "%%b"=="" set "DATA_DIR=%%b"
+    if /i "%%a"=="CELINE_IMAGES" if not defined ENV_IMAGES if not "%%b"=="" set "IMAGES_VAL=%%b"
+    if /i "%%a"=="CELINE_TAG" if not defined ENV_TAG if not "%%b"=="" set "TAG_VAL=%%b"
 )
 set "_P=%PUBLISH_RAW%"
 :parse_port
@@ -370,6 +399,53 @@ for /f "tokens=1,* delims=:" %%x in ("%_P%") do (
         goto :parse_port
     )
 )
+exit /b 0
+
+:detect_project
+set "_PRJ="
+for /f "usebackq tokens=1,* delims=: " %%p in (`docker compose config 2^>nul`) do (
+    if not defined _PRJ if "%%p"=="name" set "_PRJ=%%q"
+)
+if not defined _PRJ (
+    for %%d in ("%CD%") do set "_PRJ=%%~nxd"
+    for /f "usebackq delims=" %%l in (`powershell -NoProfile -Command "'%_PRJ%'.ToLower() -replace '[^a-z0-9_-]',''" 2^>nul`) do set "_PRJ=%%l"
+)
+if not defined _PRJ set "_PRJ=celine-net"
+set "%~1=%_PRJ%"
+exit /b 0
+
+:migrate_volume
+for %%i in ("%DATA_DIR%") do set "ABS_DATA=%%~fi"
+if exist "%ABS_DATA%\app\celine.db" exit /b 0
+call :detect_project PROJ
+set "OLD_VOL="
+for /f "usebackq delims=" %%v in (`docker volume ls -q --filter "label=com.docker.compose.project=%PROJ%" --filter "label=com.docker.compose.volume=data" 2^>nul`) do (
+    if not defined OLD_VOL set "OLD_VOL=%%v"
+)
+if not defined OLD_VOL (
+    docker volume inspect "%PROJ%_data" >nul 2>nul
+    if not errorlevel 1 set "OLD_VOL=%PROJ%_data"
+)
+if not defined OLD_VOL exit /b 0
+
+set "HELPER=%IMAGES_VAL%/celine-app:%TAG_VAL%"
+docker image inspect "%HELPER%" >nul 2>nul
+if errorlevel 1 set "HELPER=alpine:3.24.2"
+
+if not exist "%ABS_DATA%" mkdir "%ABS_DATA%"
+set "MIG_STATE="
+for /f "usebackq delims=" %%s in (`docker run --rm -u 0:0 -v "%OLD_VOL%:/src:ro" -v "%ABS_DATA%:/dst:ro" --entrypoint sh "%HELPER%" -c "if [ -s /dst/app/celine.db ]; then echo migrated; elif [ ! -s /src/app/celine.db ]; then echo empty; else echo needed; fi" 2^>nul`) do set "MIG_STATE=%%s"
+if not "%MIG_STATE%"=="needed" exit /b 0
+
+echo.
+echo Migrating Docker volume %OLD_VOL% to %ABS_DATA%...
+docker compose %ALL_PROFILES% down --remove-orphans
+docker run --rm -u 0:0 -v "%OLD_VOL%:/src:ro" -v "%ABS_DATA%:/dst" --entrypoint sh "%HELPER%" -c "set -eu; rm -rf /dst/app.migrating; cp -a /src/app /dst/app.migrating; magic=$(head -c 15 /dst/app.migrating/celine.db || true); src_sz=$(stat -c %%s /src/app/celine.db); dst_sz=$(stat -c %%s /dst/app.migrating/celine.db); if [ \"$magic\" != 'SQLite format 3' ] || [ \"$dst_sz\" -le 0 ] || [ \"$src_sz\" != \"$dst_sz\" ]; then rm -rf /dst/app.migrating; exit 1; fi; for d in shellbox discord-link wa-link reranker shellbox-snapshots; do [ -d \"/src/$d\" ] || continue; if [ ! -e \"/dst/$d\" ]; then cp -a \"/src/$d\" \"/dst/$d\"; elif [ -d \"/dst/$d\" ] && [ -z \"$(ls -A \"/dst/$d\")\" ]; then cp -a \"/src/$d/.\" \"/dst/$d/\"; chown \"$(stat -c %%u:%%g \"/src/$d\")\" \"/dst/$d\"; chmod \"$(stat -c %%a \"/src/$d\")\" \"/dst/$d\"; fi; done; if [ -d /dst/app ] && [ ! -s /dst/app/celine.db ]; then rm -rf /dst/app; fi; mv /dst/app.migrating /dst/app"
+if errorlevel 1 (
+    echo [!] Failed to migrate Docker volume %OLD_VOL%. Old volume was kept intact.
+    exit /b 1
+)
+echo Migrated volume %OLD_VOL% to %ABS_DATA%. After verifying your data, remove the old volume with: docker volume rm %OLD_VOL%
 exit /b 0
 
 :sanitize_port

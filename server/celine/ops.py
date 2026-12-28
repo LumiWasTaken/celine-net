@@ -26,9 +26,11 @@ def _say(ok: bool, text: str) -> bool:
 
 
 def keys(data_dir: Path) -> int:
-    """The stack's keys under <data_dir>/keys, made when missing (keys.py)."""
+    """The stack's keys under <data_dir>/keys and keys-public, made when missing (keys.py)."""
     made = keys_mod.ensure(data_dir)
-    print(f"keys: {data_dir / 'keys'}: " + (", ".join(made) + " made" if made else "all there"))
+    pub = keys_mod.public_dir(data_dir)
+    summary = ", ".join(made) + " made" if made else "all there"
+    print(f"keys: {data_dir / 'keys'} (public: {pub}): {summary}")
     return 0
 
 
@@ -187,7 +189,7 @@ def _connector(s) -> tuple[bool, str]:
         return False, f"{s.id}: the connection is not running at {s.url}"
     if r.status_code != 200:
         return False, (f"{answered(f'{s.id}: the connection', r)} (is its clients file the "
-                       f"app's keys/connector-clients?)")
+                       f"app's keys-public/connectors/connector-clients?)")
     conn = r.json().get("connection") or {}
     state = conn.get("state") or "unknown"
     return state != "needs_login", f"{s.id}: {state}" + (f", {conn['error']}"

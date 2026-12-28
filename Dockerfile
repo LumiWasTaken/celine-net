@@ -43,16 +43,18 @@ zipfile.ZipFile(io.BytesIO(data)).extract('bw', '/out')" && chmod 755 /out/bw
 # Entry scripts are written with printf rather than heredocs so a CRLF checkout on Windows
 # never puts \r on a shebang line.
 FROM python:3.14.7-slim-trixie
-RUN useradd --uid 1000 --create-home celine && mkdir /data && chown celine:celine /data \
+RUN useradd --uid 1000 --create-home celine \
+    && mkdir -p /data/app /data/keys-public && chown -R celine:celine /data \
     && printf '%s\n' '#!/bin/sh' 'exec python -m celine "$@"' > /usr/local/bin/celine \
     && printf '%s\n' \
         '#!/bin/sh' \
         'set -eu' \
-        'as_celine="setpriv --reuid=celine --regid=celine --init-groups env HOME=/home/celine"' \
-        '$as_celine mkdir -p /data/app /data/shellbox /data/discord-link /data/wa-link /data/reranker' \
-        'uid=${AGENT_UID:-1000}' \
-        'chown "$uid:$uid" /data/shellbox' \
-        'exec $as_celine "$@"' \
+        'if [ "$(id -u)" -eq 0 ]; then' \
+        '    chown celine:celine /data/app' \
+        '    chown -R celine:celine /data/keys-public' \
+        '    exec setpriv --reuid=celine --regid=celine --init-groups env HOME=/home/celine "$@"' \
+        'fi' \
+        'exec "$@"' \
         > /usr/local/bin/docker-entrypoint \
     && chmod 755 /usr/local/bin/celine /usr/local/bin/docker-entrypoint
 COPY --link --from=bw /out/bw /usr/local/bin/bw
@@ -73,6 +75,7 @@ COPY --link shellbox/agents/opencode.py ./shellbox/agents/opencode.py
 # port (server/celine/metrics.py). The connectors run in
 # their own containers, so this app never starts a copy of them (empty *_COMMAND).
 ENV CELINE_DATA_DIR=/data/app \
+    CELINE_KEYS_PUBLIC_DIR=/data/keys-public \
     CELINE_HOST=0.0.0.0 \
     CELINE_PORT=8766 \
     CELINE_LOGIN=on \
@@ -84,7 +87,7 @@ ENV CELINE_DATA_DIR=/data/app \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONPATH=/app/server \
     PATH="/app/.venv/bin:$PATH"
-VOLUME ["/data"]
+VOLUME ["/data/app", "/data/keys-public"]
 EXPOSE 8766
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --start-interval=1s --retries=3 \

@@ -91,7 +91,7 @@ OpenAI-compatible server, and with OpenRouter or Anthropic if you have a key.
 
 ## Run it
 
-Needs Docker Engine 26 or newer (or Docker Desktop on Windows/Mac).
+Needs Docker Engine 20.10 or newer with Compose v2 (or Docker Desktop on Windows/Mac).
 
 **Guided setup, updater & launcher (easiest):**
 - Windows: double-click `setup.bat` (or run `.\setup.bat` in PowerShell)

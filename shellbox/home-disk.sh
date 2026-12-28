@@ -3,26 +3,31 @@
 # "Shellbox"), the optional hard limit. Root, from the stack folder; once to set it up,
 # and again after raising SHELLBOX_HOME_GB.
 #
-#   SHELLBOX_HOME     the host folder the shellbox mounts as /home/celine (.env)
+#   SHELLBOX_HOME     the host folder mounted as /home/celine (defaults to ${CELINE_DATA_DIR:-./data}/shellbox)
 #   SHELLBOX_HOME_GB  its size in GB (.env; default 50)
 #
 # The disk is SHELLBOX_HOME.img (ext4), mounted on SHELLBOX_HOME by /etc/fstab before
-# Docker starts. The first run moves what the folder holds into it (the shellbox must
-# be stopped for that). A larger SHELLBOX_HOME_GB grows it in place; a smaller one is
-# refused: shrinking is by hand, with the box stopped.
+# Docker starts. The first run moves what the folder holds into it (shellbox and browser
+# must be stopped for that). A larger SHELLBOX_HOME_GB grows it in place; a smaller one
+# is refused: shrinking is by hand, with the boxes stopped.
 set -eu
 # cron gives /usr/bin:/bin only; losetup and resize2fs live in /usr/sbin
 PATH=/usr/sbin:/usr/bin:/sbin:/bin; export PATH
 cd "$(dirname "$0")/.."
-set -a; . ./.env; set +a
-home=${SHELLBOX_HOME:?set SHELLBOX_HOME in .env}
+if [ -f ./.env ]; then
+    set -a
+    . ./.env
+    set +a
+fi
+home=${SHELLBOX_HOME:-${CELINE_DATA_DIR:-$PWD/data}/shellbox}
+mkdir -p "$home" && home=$(cd "$home" && pwd)
 gb=${SHELLBOX_HOME_GB:-50}
 img="$home.img"
 want=$((gb * 1073741824))
 
 if [ ! -e "$img" ]; then
-    if [ -n "$(docker compose ps -q --status running shellbox 2>/dev/null)" ]; then
-        echo "stop the shellbox first: docker compose stop shellbox" >&2
+    if [ -n "$(docker compose ps -q --status running shellbox browser 2>/dev/null)" ]; then
+        echo "stop shellbox and browser first: docker compose stop shellbox browser" >&2
         exit 1
     fi
     truncate -s "$want" "$img"
@@ -35,7 +40,7 @@ if [ ! -e "$img" ]; then
     rmdir "$tmp"
     find "$home" -mindepth 1 -delete
     # the folder under the disk can never be written: an unmounted disk stops its box
-    # (shellboxd refuses a home it cannot write) instead of filling the host's disk
+    # (shellboxd refuses a home it cannot write) while keeping the host disk untouched
     chattr +i "$home"
     echo "$img $home ext4 loop,nofail,x-systemd.before=docker.service 0 2" >> /etc/fstab
     echo "home is a $gb GB disk now"

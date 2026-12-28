@@ -431,11 +431,19 @@ func openState(dir string) (*os.File, error) {
 	return lock, nil
 }
 
+func envStr(name, def string) string {
+	if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+		return v
+	}
+	return def
+}
+
 func main() {
 	storePath := flag.String("store", "wa-link.db", "whatsmeow store (sqlite)")
 	state := flag.String("state", "wa-link-state", "state directory: journal, media, lock")
 	listen := flag.String("listen", "127.0.0.1:8767", "address for the doors")
-	clientsFile := flag.String("clients-file", "/data/connector-clients",
+	clientsFile := flag.String("clients-file",
+		envStr("CONNECTOR_CLIENTS_FILE", "/etc/celine-keys/connectors/connector-clients"),
 		"who may connect: name:key:role per line or comma separated")
 	maxMedia := flag.Int64("max-media-mb", envMB("WA_LINK_MAX_MEDIA_MB", 100)>>20,
 		"the largest attachment /admin/media/download fetches, in MB")

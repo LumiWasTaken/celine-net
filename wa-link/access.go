@@ -1,8 +1,8 @@
 // Who may use wa-link.
 //
 // Every door needs `Authorization: Bearer <key>`. The keys come from the clients file
-// (-clients-file, the app's keys/connector-clients: "name:key:role", comma or line
-// separated; role owner or reader). An owner may also delete and ignore a chat
+// (-clients-file, the app's keys-public/connectors/connector-clients: "name:key:role",
+// comma or line separated; role owner or reader). An owner may also delete and ignore a chat
 // (/admin/ignored); a reader may read the feed, call the tools, fetch media and ask the
 // phone for older messages.
 package main

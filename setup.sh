@@ -23,13 +23,13 @@ ask_yn() {
     esac
 }
 
-# ---- 1. Check Docker & Compose & Engine >= 26 --------------------------------
+# ---- 1. Check Docker & Compose & Engine >= 20 --------------------------------
 if ! command -v docker >/dev/null 2>&1; then
     echo "[!] Docker was not found on PATH."
     if [ "$(uname -s)" = "Darwin" ]; then
         echo "    Install Docker Desktop for Mac (https://www.docker.com/products/docker-desktop/) or OrbStack, then run ./setup.sh again."
     else
-        echo "    Install Docker Engine 26+ (https://docs.docker.com/engine/install/) and run ./setup.sh again."
+        echo "    Install Docker Engine 20.10+ with Compose v2 (https://docs.docker.com/engine/install/) and run ./setup.sh again."
     fi
     exit 1
 fi
@@ -56,7 +56,7 @@ fi
 
 dk_os=$(docker info --format '{{.OSType}}' 2>/dev/null || true)
 if [ -n "$dk_os" ] && [ "$dk_os" != "linux" ]; then
-    echo "[!] Docker is set to '$dk_os' containers instead of 'linux'. Switch to Linux containers and re-run."
+    echo "[!] Docker is set to '$dk_os' containers; Linux containers are required. Switch to Linux containers and re-run."
     exit 1
 fi
 
@@ -64,8 +64,8 @@ dk_major=$(docker version --format '{{.Server.Version}}' 2>/dev/null | cut -d. -
 case "$dk_major" in
     ''|*[!0-9]*) ;;
     *)
-        if [ "$dk_major" -lt 26 ]; then
-            echo "[!] Your Docker Engine version is $dk_major (needs Docker Engine 26 or newer)."
+        if [ "$dk_major" -lt 20 ]; then
+            echo "[!] Your Docker Engine version is $dk_major (needs Docker Engine 20.10+ with Compose v2)."
             exit 1
         fi
         ;;
@@ -82,6 +82,9 @@ load_env() {
     PUBLISH_RAW="127.0.0.1:8766"
     APP_PORT="8766"
     TZ_VAL=""
+    DATA_DIR="${CELINE_DATA_DIR:-}"
+    IMAGES_VAL="${CELINE_IMAGES:-}"
+    TAG_VAL="${CELINE_TAG:-}"
     if [ -f .env ]; then
         while IFS='=' read -r k v || [ -n "$k" ]; do
             case "$k" in
@@ -89,9 +92,15 @@ load_env() {
                 COMPOSE_PROFILES) CUR_PROFILES=$v ;;
                 CELINE_PUBLISH) [ -n "$v" ] && PUBLISH_RAW=$v ;;
                 TZ) [ -n "$v" ] && TZ_VAL=$v ;;
+                CELINE_DATA_DIR) [ -z "$DATA_DIR" ] && [ -n "$v" ] && DATA_DIR=$v ;;
+                CELINE_IMAGES) [ -z "$IMAGES_VAL" ] && [ -n "$v" ] && IMAGES_VAL=$v ;;
+                CELINE_TAG) [ -z "$TAG_VAL" ] && [ -n "$v" ] && TAG_VAL=$v ;;
             esac
         done < .env
     fi
+    DATA_DIR="${DATA_DIR:-./data}"
+    IMAGES_VAL="${IMAGES_VAL:-ghcr.io/lumiwastaken/celine-net}"
+    TAG_VAL="${TAG_VAL:-latest}"
     APP_PORT=${PUBLISH_RAW##*:}
 }
 
@@ -197,6 +206,7 @@ pull_and_start() {
 
 start_only() {
     load_env
+    ./scripts/migrate-volume.sh
     echo ""
     echo "Starting celine-net and waiting for health checks..."
     if ! docker compose up -d --remove-orphans --wait --wait-timeout 90; then
@@ -298,10 +308,11 @@ do_logs() {
 }
 
 do_reset() {
+    load_env
     printf '\n========================================================\n'
     printf '  WARNING: FACTORY RESET\n'
     printf '========================================================\n'
-    echo "This will permanently delete ALL celine-net Docker volumes:"
+    echo "This will permanently delete ALL celine-net data in ${DATA_DIR:-./data} (and any legacy Docker volume):"
     echo "  - All chats, memories/notebook, and documents"
     echo "  - All saved settings, API keys, and passkeys/passwords"
     echo "  - Linked WhatsApp / Discord sessions and shellbox files"
@@ -313,9 +324,24 @@ do_reset() {
         return 0
     fi
     echo ""
-    echo "Stopping containers and deleting volumes..."
+    echo "Stopping containers and wiping data..."
     # shellcheck disable=SC2086
     docker compose $ALL_PROFILES down -v --remove-orphans
+    if [ -d "$DATA_DIR" ]; then
+        abs_data=$(cd "$DATA_DIR" && pwd)
+        helper="${IMAGES_VAL}/celine-app:${TAG_VAL}"
+        docker image inspect "$helper" >/dev/null 2>&1 || helper="alpine:3.24.2"
+        docker run --rm -u 0:0 -v "$abs_data:/dst" --entrypoint sh "$helper" \
+            -c 'find /dst -mindepth 1 -delete 2>/dev/null || true' >/dev/null 2>&1 || true
+        if ! command -v mountpoint >/dev/null 2>&1 || ! mountpoint -q "$abs_data/shellbox" 2>/dev/null; then
+            rm -rf "$abs_data" 2>/dev/null || true
+        fi
+    fi
+    project=$(docker compose config 2>/dev/null | sed -n 's/^name: //p' | head -n 1 | tr -d '\r ' || true)
+    [ -n "$project" ] || project=$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]//g; s/^[^a-z0-9]*//')
+    old_vol=$(docker volume ls -q --filter "label=com.docker.compose.project=$project" --filter "label=com.docker.compose.volume=data" 2>/dev/null | head -n 1 || true)
+    [ -n "$old_vol" ] && docker volume rm "$old_vol" >/dev/null 2>&1 || true
+    [ -n "$project" ] && docker volume rm "${project}_data" >/dev/null 2>&1 || true
     rm -f .env
     echo "Everything wiped cleanly. Starting fresh setup..."
     APP_PORT="8766"

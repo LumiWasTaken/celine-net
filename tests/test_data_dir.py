@@ -49,11 +49,20 @@ def test_the_files_other_containers_mount_keep_their_modes(tmp_path, open_umask)
     data = tmp_path / "data"
     own_data_dir(data)
     keys.ensure(data)
-    got = {p.name: mode(p) for p in (data / "keys").iterdir()}
-    assert {n: got[n] for n in ("shell.hash", "browser.hash", "searxng-settings.yml",
-                                "connector-clients", "shellbox-llm.key")} == {
-        "shell.hash": 0o644, "browser.hash": 0o644, "searxng-settings.yml": 0o644,
-        "connector-clients": 0o600, "shellbox-llm.key": 0o600}
+    pub = data / "keys-public"
+    assert mode(data / "keys") == 0o700
+    assert mode(pub) == 0o755
+    assert {s: mode(pub / s) for s in ("shellbox", "browser", "connectors", "searxng")} == {
+        "shellbox": 0o755, "browser": 0o755, "connectors": 0o755, "searxng": 0o755}
+    got = {p.relative_to(pub).as_posix(): mode(p) for p in pub.rglob("*") if p.is_file()}
+    assert got == {
+        "shellbox/shell.hash": 0o644,
+        "shellbox/shellbox-llm.key": 0o600,
+        "browser/browser.hash": 0o644,
+        "connectors/connector-clients": 0o600,
+        "searxng/settings.yml": 0o644,
+        "searxng/limiter.toml": 0o644,
+    }
 
 
 @pytest.fixture
@@ -95,13 +104,15 @@ async def _start():
 
 
 def _tree(data: Path) -> set[str]:
-    """Every file under `data` and every empty folder (with a trailing slash); keys/ as
-    one name, the WAL side files left out."""
+    """Every file under `data` and every empty folder (with a trailing slash); keys/ and
+    keys-public/ as single names, the WAL side files left out."""
     out = set()
     for p in data.rglob("*"):
         rel = p.relative_to(data).as_posix()
         if rel.startswith("keys/"):
             out.add("keys/*")
+        elif rel.startswith("keys-public/"):
+            out.add("keys-public/*")
         elif p.is_file() and not p.name.endswith(("-wal", "-shm")):
             out.add(rel)
         elif p.is_dir() and not any(p.iterdir()):
@@ -110,8 +121,8 @@ def _tree(data: Path) -> set[str]:
 
 
 CORE = {"celine.db", "log.db", "notebook/.index.db",
-        "settings/context.toml", "settings/features.toml", "keys/*", "logs/celine.log",
-        "secrets/push.vapid.key", "blobs/"}
+        "settings/context.toml", "settings/features.toml", "keys/*", "keys-public/*",
+        "logs/celine.log", "secrets/push.vapid.key", "blobs/"}
 
 
 def _off(data: Path) -> None:

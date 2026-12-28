@@ -1,8 +1,9 @@
 """discord-link --state var/discord-link --listen 127.0.0.1:8768 --clients-file FILE
 
-Clients come from the clients file (the app's keys/connector-clients, docker-compose.yml):
-"name:key:role[,...]" (commas or lines), role owner or reader. The token lives in
-<state>/token (a QR login through /admin/login).
+Clients come from the clients file (CONNECTOR_CLIENTS_FILE, the app's
+keys-public/connectors/connector-clients in docker-compose.yml): "name:key:role[,...]"
+(commas or lines), role owner or reader. The token lives in <state>/token (a QR login
+through /admin/login).
 """
 from __future__ import annotations
 
@@ -10,6 +11,7 @@ import argparse
 import asyncio
 import contextlib
 import logging
+import os
 import sys
 from pathlib import Path
 
@@ -27,8 +29,13 @@ def main() -> None:
     ap.add_argument("--state", default="var/discord-link", help="state directory")
     ap.add_argument("--listen", default="127.0.0.1:8768", help="host:port")
     ap.add_argument("--sync-every-minutes", type=float, default=360)
-    ap.add_argument("--clients-file", type=Path, default=Path("/data/connector-clients"),
-                    help="who may connect: name:key:role per line or comma separated")
+    ap.add_argument(
+        "--clients-file",
+        type=Path,
+        default=Path(os.environ.get("CONNECTOR_CLIENTS_FILE",
+                                    "/etc/celine-keys/connectors/connector-clients")),
+        help="who may connect: name:key:role per line or comma separated",
+    )
     args = ap.parse_args()
     setup_logging()
 

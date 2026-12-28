@@ -238,7 +238,7 @@ class Connector:
             r = await self.raw("GET", "/admin/status", timeout=5.0)
             if r.status_code == 401:
                 raise Unreachable(f"The {self.title} connection does not know this app's key "
-                                  f"(its clients file is not the app's keys/connector-clients).")
+                                  f"(its clients file is not the app's keys-public/connectors/connector-clients).")
             if r.status_code != 200:
                 raise Unreachable(answered(f"The {self.title} connection", r))
             self.status, self.down_since = _json(r), None

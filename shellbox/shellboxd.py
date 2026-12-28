@@ -157,7 +157,7 @@ from urllib.parse import parse_qs, urlparse
 USER = "celine"                     # its uid is the image's (AGENT_UID, docker-compose.yml)
 HOME = Path(os.path.expanduser(f"~{USER}"))
 # the app's key never enters the box, only its sha256, in a file compose mounts read-only
-KEY_HASH_FILE = Path("/etc/shellbox/key.hash")
+KEY_HASH_FILE = Path(os.environ.get("SHELLBOX_KEY_HASH_FILE", "/etc/shellbox/key.hash"))
 KEY_HASH = KEY_HASH_FILE.read_text().strip() if KEY_HASH_FILE.is_file() else ""
 PORT = 8770
 
@@ -218,7 +218,7 @@ ENV = {
 # its models, through the app's model proxy (server/celine/api/llm_proxy.py): the key is
 # the proxy's own, never a provider's, so it may sit in its environment
 LLM_URL = os.environ.get("SHELLBOX_LLM_URL", "")
-LLM_KEY_FILE = Path("/etc/shellbox/llm.key")
+LLM_KEY_FILE = Path(os.environ.get("SHELLBOX_LLM_KEY_FILE", "/etc/shellbox/llm.key"))
 LLM_KEY = LLM_KEY_FILE.read_text().strip() if LLM_KEY_FILE.is_file() else ""
 if LLM_URL and LLM_KEY:
     ENV.update(OPENAI_BASE_URL=f"{LLM_URL}/v1", OPENAI_API_KEY=LLM_KEY)

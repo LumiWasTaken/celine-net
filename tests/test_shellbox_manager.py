@@ -1,10 +1,11 @@
-"""The shellbox's morning reset (shellbox-manager/manager.sh): the snapshot of its home
-before it, from a named volume or a host folder (the home disk), into the folder beside it.
-A fake docker stands in for the real one: it answers the inspects,
-logs the calls and runs the snapshot's script on the host with its mounts as symlinks."""
+"""The shellbox's morning reset (shellbox-manager/manager.sh): opt-in daily snapshots of
+/home/celine (SHELLBOX_SNAPSHOT_KEEP_DAYS=0 disables snapshots by default).
+A fake docker stands in for the real daemon: it answers inspect calls, logs invocations,
+and runs the snapshot container script on the host with its bind mounts as symlinks."""
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -16,7 +17,7 @@ ROOT = Path(__file__).parent.parent
 DAY = "2026-10-23"
 
 FAKE_DOCKER = r'''
-import os, subprocess, sys
+import os, re, subprocess, sys
 from pathlib import Path
 a = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f:
@@ -24,7 +25,7 @@ with open(os.environ["FAKE_LOG"], "a") as f:
 if a[0] == "inspect":
     t = a[a.index("-f") + 1]
     print("celine" if "compose.project" in t else "img" if ".Config.Image" in t
-          else os.environ["FAKE_MOUNT"])
+          else os.environ["FAKE_SOURCE"])
 elif a[0] == "compose" and "ps" in a:
     print("box")
 elif a[0] == "run":
@@ -32,14 +33,13 @@ elif a[0] == "run":
     for i, x in enumerate(a):
         if x == "-v":
             src, dst = a[i + 1].split(":")[:2]
-            if not src.startswith("/"):                  # a named volume
-                src = os.environ["FAKE_VOLUMES"] + "/" + src
-            Path(src).mkdir(parents=True, exist_ok=True)  # as docker -v does
+            Path(src).mkdir(parents=True, exist_ok=True)
             link = Path(str(root) + dst)
             link.parent.mkdir(parents=True, exist_ok=True)
             link.symlink_to(src)
     i = a.index("-c")
-    script = a[i + 1].replace("/data/", str(root) + "/data/")
+    script = re.sub(r"(?<![A-Za-z0-9_.-])/(source|snapshots)(?=/|\s|\"|'|$)",
+                    lambda m: f"{root}/{m.group(1)}", a[i + 1])
     sys.exit(subprocess.call(["sh", "-c", script] + a[i + 2:]))
 '''
 FAKE_DATE = f'''
@@ -58,7 +58,7 @@ else:
 '''
 
 
-def run(tmp_path: Path, mount: str, **env: str) -> tuple[str, str]:
+def run(tmp_path: Path, source: str, **overrides: str) -> tuple[str, str]:
     bin_ = tmp_path / "bin"
     bin_.mkdir(exist_ok=True)
     (bin_ / "docker").write_text(f"#!{sys.executable}\n{FAKE_DOCKER}")
@@ -70,11 +70,25 @@ def run(tmp_path: Path, mount: str, **env: str) -> tuple[str, str]:
     root.mkdir()
     log = tmp_path / "docker.log"
     log.write_text("")
-    env = {**os.environ, "PATH": f"{bin_}:{os.environ['PATH']}", "FAKE_LOG": str(log),
-           "FAKE_MOUNT": mount, "FAKE_ROOT": str(root),
-           "FAKE_VOLUMES": str(tmp_path / "volumes"), "SHELLBOX_SNAPSHOTS": "", **env}
-    out = subprocess.run(["sh", str(ROOT / "shellbox-manager" / "manager.sh"), "reset"],
-                         env=env, capture_output=True, text=True, check=True).stdout
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("SHELLBOX_SNAPSHOT_KEEP_DAYS", "SHELLBOX_SNAPSHOTS")
+    }
+    env.update({
+        "PATH": f"{bin_}:{os.environ['PATH']}",
+        "FAKE_LOG": str(log),
+        "FAKE_SOURCE": source,
+        "FAKE_ROOT": str(root),
+        "SHELLBOX_SNAPSHOTS": "",
+        **overrides,
+    })
+    out = subprocess.run(
+        ["sh", str(ROOT / "shellbox-manager" / "manager.sh"), "reset"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
     return out, log.read_text()
 
 
@@ -85,55 +99,71 @@ def needs_rsync():
 
 
 def home(at: Path) -> Path:
-    at.mkdir(parents=True)
+    at.mkdir(parents=True, exist_ok=True)
     (at / "same.txt").write_text("kept\n")
     (at / "new.txt").write_text("today\n")
     return at
 
 
-def test_a_host_folder_home_is_kept_next_to_it_with_the_last_snapshot_hardlinked(tmp_path):
-    src = home(tmp_path / "service" / "shellbox")
-    old = tmp_path / "service" / "shellbox-snapshots" / "2026-10-22"
-    old.mkdir(parents=True)
-    (old / "same.txt").write_text("kept\n")
-    (old / "gone.txt").write_text("deleted since\n")
-    os.utime(old / "same.txt", ns=(os.stat(src / "same.txt").st_mtime_ns,) * 2)
-    out, log = run(tmp_path, f"|{src}")
+def test_snapshots_are_off_by_default_and_when_keep_days_is_zero(tmp_path):
+    src = home(tmp_path / "data" / "shellbox")
+    for extra in ({}, {"SHELLBOX_SNAPSHOT_KEEP_DAYS": "0"}):
+        out, log = run(tmp_path, str(src), **extra)
+        assert out.strip() == f"{DAY} 04:00 shellbox reset"
+        assert "snapshot" not in out
+        assert "run --rm" not in log
+        assert not (tmp_path / "data" / "shellbox-snapshots").exists()
+        assert "up -d --force-recreate --no-deps shellbox" in log
+
+
+def test_positive_keep_days_snapshots_home_read_only_hardlinks_and_prunes(tmp_path):
+    data_dir = tmp_path / "data"
+    (data_dir / "app").mkdir(parents=True)
+    src = home(data_dir / "shellbox")
+    snaps = data_dir / "shellbox-snapshots"
+    for stale in ("2026-10-10", "2026-10-15"):
+        (snaps / stale).mkdir(parents=True)
+        (snaps / stale / "same.txt").write_text("old\n")
+    kept_edge = snaps / "2026-10-16"
+    kept_edge.mkdir(parents=True)
+    (kept_edge / "same.txt").write_text("edge\n")
+
+    prev = snaps / "2026-10-22"
+    prev.mkdir(parents=True)
+    (prev / "same.txt").write_text("kept\n")
+    (prev / "gone.txt").write_text("deleted since\n")
+    os.utime(prev / "same.txt", ns=(os.stat(src / "same.txt").st_mtime_ns,) * 2)
+
+    out, log = run(tmp_path, str(src), SHELLBOX_SNAPSHOT_KEEP_DAYS="7")
     assert "home snapshot kept" in out
-    day = tmp_path / "service" / "shellbox-snapshots" / DAY
+    assert f"{DAY} 04:00 shellbox reset" in out
+    assert f"-v {src}:/source:ro" in log
+    assert f"-v {snaps}:/snapshots" in log
+    assert not re.search(rf"-v {re.escape(str(data_dir))}(?:/app)?:", log)
+
+    day = snaps / DAY
     assert sorted(p.name for p in day.iterdir()) == ["new.txt", "same.txt"]
-    assert (day / "same.txt").stat().st_ino == (old / "same.txt").stat().st_ino, \
-        "a file that did not change costs nothing"
-    assert (old / "gone.txt").exists(), "the snapshot before stays as it was"
-    assert f"-v {src}:/data/shellbox:ro" in log
-    assert "up -d --force-recreate --no-deps shellbox" in log
-
-
-def test_a_named_volume_home_is_kept_in_the_same_volume(tmp_path):
-    home(tmp_path / "volumes" / "celine_data" / "shellbox")
-    out, log = run(tmp_path, "celine_data|/var/lib/docker/volumes/celine_data/_data")
-    assert "home snapshot kept" in out
-    day = tmp_path / "volumes" / "celine_data" / "shellbox-snapshots" / DAY
-    assert (day / "new.txt").read_text() == "today\n"
-    assert "-v celine_data:/data " in log
-
-
-def test_no_home_mount_fails_the_snapshot_and_the_reset_goes_on(tmp_path):
-    out, log = run(tmp_path, "")
-    assert "home snapshot failed, the reset goes on" in out
-    assert " run " not in f" {log}"
-    assert "up -d --force-recreate --no-deps shellbox" in log
-
-
-def test_snapshots_older_than_the_days_kept_go(tmp_path):
-    home(tmp_path / "volumes" / "celine_data" / "shellbox")
-    snaps = tmp_path / "volumes" / "celine_data" / "shellbox-snapshots"
-    for day in ("2026-10-10", "2026-10-15", "2026-10-16", "2026-10-22"):
-        (snaps / day).mkdir(parents=True)
-        (snaps / day / "same.txt").write_text("kept\n")
-    out, _ = run(tmp_path, "celine_data|/x", SHELLBOX_SNAPSHOT_KEEP_DAYS="7")
-    assert "home snapshot kept" in out
+    assert (day / "same.txt").stat().st_ino == (prev / "same.txt").stat().st_ino
+    assert (prev / "gone.txt").exists()
     assert sorted(p.name for p in snaps.iterdir()) == ["2026-10-16", "2026-10-22", DAY]
+    assert "up -d --force-recreate --no-deps shellbox" in log
 
-    run(tmp_path, "celine_data|/x", SHELLBOX_SNAPSHOT_KEEP_DAYS="0")
-    assert len(list(snaps.iterdir())) == 3, "0 keeps every one"
+
+def test_custom_snapshots_folder_and_missing_home_mount(tmp_path):
+    src = home(tmp_path / "data" / "shellbox")
+    custom = tmp_path / "custom-snaps"
+    out, log = run(
+        tmp_path,
+        str(src),
+        SHELLBOX_SNAPSHOT_KEEP_DAYS="3",
+        SHELLBOX_SNAPSHOTS=str(custom),
+    )
+    assert "home snapshot kept" in out
+    assert f"-v {custom}:/snapshots" in log
+    assert (custom / DAY / "new.txt").read_text() == "today\n"
+
+    out_missing, log_missing = run(tmp_path, "", SHELLBOX_SNAPSHOT_KEEP_DAYS="7")
+    assert "no mount on /home/celine" in out_missing
+    assert "home snapshot failed, the reset goes on" in out_missing
+    assert "run --rm" not in log_missing
+    assert "up -d --force-recreate --no-deps shellbox" in log_missing

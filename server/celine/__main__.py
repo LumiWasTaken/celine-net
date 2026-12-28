@@ -74,10 +74,9 @@ def migrated(db_path: Path) -> int:
 
 def own_data_dir(data_dir: Path) -> None:
     """What the app writes is its user's alone: umask 077 for this process, the data dir
-    made 0700, or closed when it is its own and was open. What another container reads
-    from the volume (keys/*.hash, connector-clients, searxng-settings.yml) is mounted as
-    a file of its own, with the mode keys.py gives it, so the closed folder above it
-    changes nothing there."""
+    made 0700, or closed when it is its own and was open. Derived verifier files for
+    other containers live in keys-public/ (CELINE_KEYS_PUBLIC_DIR or <data_dir>/keys-public)
+    with 0755 subdirectories and the file modes keys.py sets."""
     os.umask(0o077)
     data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     st = data_dir.stat()
@@ -128,7 +127,8 @@ def preflight(argv: argparse.Namespace) -> config_mod.Config:
     set_secrets(keys.values(cfg.data_dir), "keys")
     if made:
         log.info("keys made", extra={"event": "keys.made", "files": made,
-                                     "dir": str(cfg.data_dir / "keys")})
+                                     "dir": str(cfg.data_dir / "keys"),
+                                     "public_dir": str(keys.public_dir(cfg.data_dir))})
     from .settings import files as settings_files, seed
     seed.seed(settings_files.settings_dir(cfg))    # the context shares: copied once
     version = migrated(cfg.db_path)

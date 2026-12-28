@@ -2,36 +2,34 @@
 #
 #   docker compose up -d      pulls the prebuilt images from ghcr.io and starts the app
 #
-# To build from source instead of pulling:
+# To build from source:
 #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 #
-# No keys to type: the app makes the stack's own keys into the volume at its start
-# (app/keys/, server/celine/keys.py), and every other service waits until it is healthy.
-# The boxes get only a key's sha256, the connectors their clients list, SearXNG its
-# settings file with the secret filled in, each mounted read-only from the volume.
+# No keys to type: the app writes the stack's private keys in ./data/app/keys/ and the
+# per-service verifiers in ./data/keys-public/ at its start (server/celine/keys.py),
+# before it reports healthy, and every other service waits for that health check.
+# The boxes get only a key's sha256 (plus the shellbox's model proxy key), the
+# connectors get their clients list, and SearXNG gets its settings and limiter files,
+# each mounted read-only from ./data/keys-public/<service>/.
 # .env.example lists what .env may set; it works empty.
 #
 # Only the app's port is published. The connectors and the search engine are reached
 # by service name on this project's network.
 #
-# Optional services are compose profiles: shellbox (its computer and its morning reset),
-# browser, discord, whatsapp, web (search), reranker. COMPOSE_PROFILES in .env picks
-# them; the app starts without any. Model servers are added in the app (Settings,
-# Models), never here.
+# Optional services are compose profiles: shellbox (its computer) and shellbox-reset
+# (its morning reset), browser, discord, whatsapp, web (search), reranker.
+# COMPOSE_PROFILES in .env picks them; the app starts without any. Model servers are
+# added in the app (Settings, Models), not here.
 #
-# All state is on one volume, `data`, one folder per service:
+# State lives on host folders under ${CELINE_DATA_DIR:-./data}/, scoped per service:
 #   app/            the app: archive, settings, keys typed into Settings, characters,
-#                   and keys/ (the stack's own keys)
-#   discord-link/   the Discord login, its journal
+#                   and keys/ (the stack's private keys, mode 600)
+#   keys-public/    derived verifiers mounted read-only per service:
+#                   shellbox/, browser/, connectors/, searxng/
+#   discord-link/   the Discord login and its journal
 #   wa-link/        the WhatsApp linked device and its journal
 #   reranker/       the reranker's model (only with the profile "reranker")
-#   shellbox/       Celine's home, in its shellbox and its browser
-# The app makes the folders and sees the whole volume; every other service sees only its
-# own folder, and the browser shares the shellbox's.
-
-# Celine's uid and gid in its shellbox and its browser, the owner of its home (shellbox/):
-# named here once. Both boxes are built with it, the app gives its home to it.
-x-agent-uid: &agent-uid "1000"
+#   shellbox/       the agent's home, shared by shellbox and browser
 
 # Every service's log: Docker's json-file, at most three files of 10 MB each
 x-logging: &logging
@@ -61,21 +59,20 @@ services:
       CELINE_SHELL_URL: http://shellbox:8770
       CELINE_BROWSER_URL: http://browser:8771
       CELINE_PLUGINS_DIR: /plugins
-      AGENT_UID: *agent-uid
       TZ: ${TZ:-UTC}
-    # the whole volume: at its start (as root, docker-entrypoint in the Dockerfile) the app
-    # makes the folders the other services mount and gives its home to its uid, then runs
-    # as celine with no capabilities, its data in app/; it makes its keys before it is
-    # healthy, which is what the others wait for
+    # at start (as root, docker-entrypoint in Dockerfile) the container gives /data/app
+    # and /data/keys-public to celine, then drops to celine and writes keys-public/
+    # before reporting healthy
     volumes:
-      - data:/data
+      - ${CELINE_DATA_DIR:-./data}/app:/data/app
+      - ${CELINE_DATA_DIR:-./data}/keys-public:/data/keys-public
       # your plugins (docs/plugins.md), read at start; their data goes to app/plugins/
       - ./user-plugins:/plugins:ro
     # default: the connectors and the search engine; shellbox: its shellbox; browser: its
     # browser. Naming networks here drops the default one unless it is listed too.
     networks: [default, shellbox, browser]
     cap_drop: [ALL]
-    # only for its start: the folders, its home's owner, then the switch to celine
+    # only for its start: mountpoint ownership handoff, then the switch to celine
     cap_add: [CHOWN, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
 
@@ -99,8 +96,10 @@ services:
     networks: [shellbox]
     environment:
       # its models through the app (OPENAI_BASE_URL and OPENAI_API_KEY in its terminals):
-      # the proxy's own key (mounted below), never a provider's
+      # the proxy's own key (mounted below), not a provider's
       SHELLBOX_LLM_URL: http://celine:8766/llm
+      SHELLBOX_KEY_HASH_FILE: /etc/celine-keys/shellbox/shell.hash
+      SHELLBOX_LLM_KEY_FILE: /etc/celine-keys/shellbox/shellbox-llm.key
       # its home's caps in GB (DEPLOY.md "Shellbox"): past the soft one it is told so,
       # past the hard one no upload lands; hard empty: 50, soft empty: 90% of the hard
       SHELLBOX_HOME_GB: ${SHELLBOX_HOME_GB:-50}
@@ -109,24 +108,9 @@ services:
       SHELLBOX_RESET_AT: &reset-at ${SHELLBOX_RESET_AT:-04:00}
       TZ: ${TZ:-UTC}
     volumes:
-      - type: volume
-        source: data
-        target: /home/celine
-        volume:
-          subpath: shellbox
-      # only the app's key's sha256: the box checks the key, it never holds it
-      - type: volume
-        source: data
-        target: /etc/shellbox/key.hash
-        read_only: true
-        volume:
-          subpath: app/keys/shell.hash
-      - type: volume
-        source: data
-        target: /etc/shellbox/llm.key
-        read_only: true
-        volume:
-          subpath: app/keys/shellbox-llm.key
+      - ${CELINE_DATA_DIR:-./data}/shellbox:/home/celine
+      # only the app's key's sha256 and the model proxy's key, mounted read-only
+      - ${CELINE_DATA_DIR:-./data}/keys-public/shellbox:/etc/celine-keys/shellbox:ro
     # /tmp in memory, at most 2 GB (it counts against its 4 GB); gone with every restart
     tmpfs:
       - /tmp:size=2g,mode=1777
@@ -146,15 +130,17 @@ services:
     cpus: 2
 
   # Celine's browser: one Brave on a screen of its own (Xvnc), driven by
-  # browser/browserd.py. Everything in it runs as celine with its home mounted, so its
-  # profile (~/.browser) and downloads (~/Downloads) are its own, and the morning reset of
-  # its shellbox leaves it running. Its own network: the app reaches it, nothing else
-  # does; the internet and the LAN stay open to it.
+  # browser/browserd.py. Starts as root only so run.sh can hand /home/celine to celine
+  # before dropping privileges via setpriv; its profile (~/.browser) and downloads
+  # (~/Downloads) are its own, and the morning reset of its shellbox leaves it running.
+  # Its own network: the app reaches it, nothing else does; the internet and the LAN
+  # stay open to it.
   browser:
     profiles: [browser]
     image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-browser:${CELINE_TAG:-latest}
     restart: unless-stopped
     logging: *logging
+    user: "0:0"
     depends_on:
       celine:
         condition: service_healthy
@@ -162,20 +148,12 @@ services:
     init: true
     networks: [browser]
     environment:
+      BROWSER_KEY_HASH_FILE: /etc/celine-keys/browser/browser.hash
       TZ: ${TZ:-UTC}
     volumes:
-      - type: volume
-        source: data
-        target: /home/celine
-        volume:
-          subpath: shellbox
+      - ${CELINE_DATA_DIR:-./data}/shellbox:/home/celine
       # only the key's sha256, as in the shellbox
-      - type: volume
-        source: data
-        target: /etc/browser/key.hash
-        read_only: true
-        volume:
-          subpath: app/keys/browser.hash
+      - ${CELINE_DATA_DIR:-./data}/keys-public/browser:/etc/celine-keys/browser:ro
     # /tmp in memory: Brave's shared memory and cache; counts against the 3 GB
     tmpfs:
       - /tmp:size=1g,mode=1777
@@ -187,8 +165,8 @@ services:
       start_period: 10s
       retries: 3
     # Brave's own sandbox needs user namespaces, which Docker's seccomp profile
-    # blocks. Never apparmor:unconfined: where unprivileged user namespaces are
-    # restricted (Ubuntu 24.04), Docker's default AppArmor profile is what allows them.
+    # blocks. Keep Docker's default AppArmor profile: where unprivileged user namespaces
+    # are restricted (Ubuntu 24.04), that profile is what allows them.
     security_opt: ["seccomp:unconfined"]
     mem_limit: 3g
     pids_limit: 1024
@@ -206,8 +184,8 @@ services:
     environment:
       # a host folder for its home's snapshots (DEPLOY.md "Shellbox"); empty: beside its home
       SHELLBOX_SNAPSHOTS: ${SHELLBOX_SNAPSHOTS:-}
-      # days a snapshot is kept; 0 keeps every one
-      SHELLBOX_SNAPSHOT_KEEP_DAYS: ${SHELLBOX_SNAPSHOT_KEEP_DAYS:-7}
+      # days a snapshot is kept; 0 turns snapshots off
+      SHELLBOX_SNAPSHOT_KEEP_DAYS: ${SHELLBOX_SNAPSHOT_KEEP_DAYS:-0}
       # the hour of the reset, HH:MM in TZ
       SHELLBOX_RESET_AT: *reset-at
       TZ: ${TZ:-UTC}
@@ -228,23 +206,15 @@ services:
     environment:
       TZ: ${TZ:-UTC}
     volumes:
-      - type: volume
-        source: data
-        target: /data
-        volume:
-          subpath: discord-link
-      # who may connect: the app's key with the owner role (keys/connector-clients)
-      - type: volume
-        source: data
-        target: /data/connector-clients
-        read_only: true
-        volume:
-          subpath: app/keys/connector-clients
+      - ${CELINE_DATA_DIR:-./data}/discord-link:/data
+      # who may connect: the app's key with the owner role (keys-public/connectors/connector-clients)
+      - ${CELINE_DATA_DIR:-./data}/keys-public/connectors:/etc/celine-keys/connectors:ro
     cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
 
   # The WhatsApp connector: owns the linked device. Paired from the app (Settings,
-  # WhatsApp). Only one process may use a device, so never run a second copy on it.
+  # WhatsApp). Only one process may use a device, so run at most one copy per device.
   wa-link:
     profiles: [whatsapp]
     image: ${CELINE_IMAGES:-ghcr.io/lumiwastaken/celine-net}/celine-wa-link:${CELINE_TAG:-latest}
@@ -258,19 +228,11 @@ services:
       # the largest attachment it downloads for the app, in MB (held in memory whole)
       WA_LINK_MAX_MEDIA_MB: ${WA_LINK_MAX_MEDIA_MB:-100}
     volumes:
-      - type: volume
-        source: data
-        target: /data
-        volume:
-          subpath: wa-link
-      # who may connect: the app's key with the owner role (keys/connector-clients)
-      - type: volume
-        source: data
-        target: /data/connector-clients
-        read_only: true
-        volume:
-          subpath: app/keys/connector-clients
+      - ${CELINE_DATA_DIR:-./data}/wa-link:/data
+      # who may connect: the app's key with the owner role (keys-public/connectors/connector-clients)
+      - ${CELINE_DATA_DIR:-./data}/keys-public/connectors:/etc/celine-keys/connectors:ro
     cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     # a large history sync or attachment can't take the machine down with it
     mem_limit: ${WA_LINK_MEM_LIMIT:-2g}
@@ -279,18 +241,15 @@ services:
   # (POST /v1/rerank). Optional: it starts only with the profile "reranker"
   # (COMPOSE_PROFILES=reranker in .env). Leave it out when the reranker runs on a GPU
   # machine elsewhere (DEPLOY.md, "Reranker"). Runs on the CPU; docker-compose.gpu.yml
-  # puts it on a GPU. The first start downloads the model (about 0.6 GB) into the
-  # volume's reranker/ folder. In the app: Settings, Models, a llama-server provider at
+  # puts it on a GPU. The first start downloads the model (about 0.6 GB) into
+  # ./data/reranker/. In the app: Settings, Models, a llama-server provider at
   # http://reranker:8080.
   reranker:
     image: ghcr.io/ggml-org/llama.cpp:server-b11151
     profiles: [reranker]
     restart: unless-stopped
     logging: *logging
-    user: "1000:1000"
-    depends_on:
-      celine:
-        condition: service_healthy
+    entrypoint: ["/bin/sh", "-euc", 'chown 1000:1000 /models && exec setpriv --reuid=1000 --regid=1000 --clear-groups /app/llama-server "$@"', "sh"]
     command: ["-hf", "${RERANKER_MODEL:-gpustack/bge-reranker-v2-m3-GGUF:Q8_0}",
               "--alias", "bge-reranker-v2-m3", "--reranking",
               "-c", "8192", "-b", "2048", "-ub", "2048"]
@@ -298,11 +257,7 @@ services:
       LLAMA_CACHE: /models
       HF_HOME: /models
     volumes:
-      - type: volume
-        source: data
-        target: /models
-        volume:
-          subpath: reranker
+      - ${CELINE_DATA_DIR:-./data}/reranker:/models
     healthcheck:
       test: ["CMD", "curl", "-fs", "http://127.0.0.1:8080/health"]
       interval: 30s
@@ -310,29 +265,26 @@ services:
       start_period: 10m          # the first start downloads the model
       retries: 3
     cap_drop: [ALL]
+    cap_add: [CHOWN, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
 
   # Web search for Celine's web skill: a private SearXNG (no API keys, no tracking).
-  # json output on, limiter off (one client); settings in config/searxng/, served from the
-  # volume with the secret filled in (app/keys/searxng-settings.yml).
+  # json output on, limiter off (one client); settings and limiter.toml are written by
+  # the app into keys-public/searxng/ with the secret filled in.
   searxng:
     profiles: [web]
     image: docker.io/searxng/searxng:2026.9.23-3cd69d30e
     restart: unless-stopped
     logging: *logging
+    user: "977:977"
     depends_on:
       celine:
         condition: service_healthy
     environment:
-      FORCE_OWNERSHIP: "false"      # leave the mounted settings file alone
+      FORCE_OWNERSHIP: "false"
+      SEARXNG_SETTINGS_PATH: /etc/celine-keys/searxng/settings.yml
     volumes:
-      - type: volume
-        source: data
-        target: /etc/searxng/settings.yml
-        read_only: true
-        volume:
-          subpath: app/keys/searxng-settings.yml
-      - ./config/searxng/limiter.toml:/etc/searxng/limiter.toml:ro
+      - ${CELINE_DATA_DIR:-./data}/keys-public/searxng:/etc/celine-keys/searxng:ro
     healthcheck:
       test: ["CMD", "wget", "--header=X-Forwarded-For: 127.0.0.1", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
       interval: 30s
@@ -340,10 +292,7 @@ services:
       start_period: 20s
       retries: 3
     cap_drop: [ALL]
-    cap_add: [CHOWN, SETGID, SETUID]
-
-volumes:
-  data:
+    security_opt: ["no-new-privileges:true"]
 
 networks:
   # only the app and the shellbox. Both networks reach the internet and your LAN, so
