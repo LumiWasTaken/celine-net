@@ -308,17 +308,16 @@ async def test_a_stop_aborts_the_session(app, store):
 
 
 async def test_the_report_names_the_files_a_drone_changed(store):
+    assert not store.wire
     parent = await conversations.create(store)
     sub = await conversations.create(store, "d", agent_of=parent, agent_name="d")
-
-    def rows(c):
-        c.execute("INSERT INTO turns(id, conversation_id, state, created_at, finished_at) "
-                  "VALUES('t0', ?, 'done', '2026-10-30T10:00:00.000+00:00', "
-                  "'2026-10-30T10:01:00.000+00:00')", (sub,))
-        m = tree.append(c, store, sub, None, "assistant", "done", "model", turn_id="t0")
-        c.execute("INSERT INTO raw_responses(message_id, body) VALUES(?, ?)",
-                  (m["id"], json.dumps({"files": ["a.py", "b.py"]})))
-    await store.write(rows)
+    await store.write(lambda c: c.execute(
+        "INSERT INTO turns(id, conversation_id, state, created_at, finished_at) "
+        "VALUES('t0', ?, 'done', '2026-10-30T10:00:00.000+00:00', "
+        "'2026-10-30T10:01:00.000+00:00')", (sub,)))
+    mid = await tree.start_assistant_message(store, sub, None, "t0")
+    await tree.finish_assistant_message(store, sub, mid, "done", finish_reason="stop",
+                                        raw={"files": ["a.py", "b.py"]})
     w = await store.read(lambda c: work(c, sub))
     assert w["files"] == ["a.py", "b.py"] and w["seconds"] == 60
     assert head("d", "done", w) == "[d, done; changed a.py, b.py]"

@@ -1,10 +1,10 @@
-"""The nightly backups, made at the start of a night's first run and kept
-[runtime] backup_keep_days nights (config/celine.toml): older ones are deleted then: its whole
-notebook as one unit, `.versions`, `.trash` and its index `.index.db` included, as
-var/backups/notebook/<night>.tar.xz, the database as var/backups/db/<night>.db.xz and the
-logs as var/backups/log/<night>.db.xz (SQLite's online backup, then xz). A night that
-has them is not backed up again. Restore is by hand: unpack the notebook over its own, or
-unxz a database in place of var/celine.db or var/log.db with the app stopped."""
+"""The nightly backups, made at the start of a night's first run when Backups kept
+(`backup_keep_days` in Settings, Advanced; default 0, off) is above 0: older ones are
+deleted then. Keeps the notebook (notes, `.versions` and `.trash`, leaving out the
+rebuildable `.index.db` files) as var/backups/notebook/<night>.tar.xz and celine.db as
+var/backups/db/<night>.db.xz (SQLite's online backup, then xz). A night that has them is
+not backed up again. Restore is by hand: unpack the notebook over its own, or unxz a
+database in place of var/celine.db with the app stopped."""
 from __future__ import annotations
 
 import logging
@@ -15,37 +15,40 @@ import tarfile
 from datetime import date
 from pathlib import Path
 
-from ..db.migrate import log_path
-
 log = logging.getLogger("celine.backups")
 
 
-FOLDERS = ("notebook", "db", "log")
+FOLDERS = ("notebook", "db")
 
 
-def paths(data_dir: Path, night: date) -> tuple[Path, Path, Path]:
+def paths(data_dir: Path, night: date) -> tuple[Path, Path]:
     root = data_dir / "backups"
     return (root / "notebook" / f"{night.isoformat()}.tar.xz",
-            root / "db" / f"{night.isoformat()}.db.xz",
-            root / "log" / f"{night.isoformat()}.db.xz")
+            root / "db" / f"{night.isoformat()}.db.xz")
+
+
+def _keep_notebook_entry(ti: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    return None if Path(ti.name).name.startswith(".index.db") else ti
 
 
 def nightly(data_dir: Path, db_path: Path, notebook: Path | None, night: date,
-            keep_days: int = 7) -> list[Path]:
+            keep_days: int = 0) -> list[Path]:
     """The night's backups that are not there yet. -> the files written."""
-    nb, db, lg = paths(data_dir, night)
+    if keep_days <= 0:
+        prune(data_dir, night, 0)
+        return []
+    nb, db = paths(data_dir, night)
     made = []
     if notebook is not None and notebook.is_dir() and not nb.exists():
         nb.parent.mkdir(parents=True, exist_ok=True)
         part = nb.with_suffix(".part")
         with tarfile.open(part, "w:xz") as tar:
-            tar.add(notebook, arcname="notebook")
+            tar.add(notebook, arcname="notebook", filter=_keep_notebook_entry)
         part.rename(nb)
         made.append(nb)
-    for src, out in ((db_path, db), (log_path(db_path), lg)):
-        if src.exists() and not out.exists():
-            _sqlite(src, out)
-            made.append(out)
+    if db_path.exists() and not db.exists():
+        _sqlite(db_path, db)
+        made.append(db)
     for p in made:
         log.info("backup kept", extra={"event": "backup.kept", "path": str(p)})
     prune(data_dir, night, keep_days)
@@ -73,7 +76,7 @@ def prune(data_dir: Path, night: date, keep_days: int) -> list[Path]:
     """The backups of nights keep_days or more before `night` deleted. -> the files
     deleted. A name that is not a night is left alone."""
     gone = []
-    for folder in FOLDERS:
+    for folder in (*FOLDERS, "log"):
         for p in (data_dir / "backups" / folder).glob("*.xz"):
             try:
                 d = date.fromisoformat(p.name.split(".", 1)[0])

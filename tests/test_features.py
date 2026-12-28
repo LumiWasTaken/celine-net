@@ -47,7 +47,7 @@ async def test_defaults_then_put_then_get(api):
     off = {i for i, on in r["features"].items() if not on}
     assert off == {"shellbox", "shares", "browser", "images", "music", "web", "discord",
                    "whatsapp", "email", "vault", "guard", "speech_input", "speech_output", "mac",
-                   "vector_notebook", "mind"}
+                   "vector_notebook", "mind", "wire_log"}
     assert "shell" not in _skills(api) and "discord" not in _skills(api)
     assert not features.allows_connector(api.cfg, "discord")
     assert api.cfg.settings.features == features.seed()
@@ -60,6 +60,7 @@ async def test_defaults_then_put_then_get(api):
     assert again["features"]["guard"] is False, "and the guard"
     assert again["features"]["vector_notebook"] is False, "and the vector notebook"
     assert again["features"]["mind"] is False, "and mood and thoughts"
+    assert again["features"]["wire_log"] is False, "and the interaction log"
     assert again["version"] == put.json()["version"] != r["version"]
     assert not (api.var / "settings" / "features.toml").read_text().count("email")
     assert "shell" in _skills(api)

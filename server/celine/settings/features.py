@@ -2,7 +2,7 @@
 Features). While no file is saved, what needs a service (`needs_service`: the boxes,
 ComfyUI, SearXNG, the connectors, email, the vault) is off and the rest on (`seed`);
 once saved, every feature is on until the file says otherwise, but one with `start_on`
-False (shares, guard, vector_notebook, mind), which is on only once the file says so. `done` is False until a
+False (shares, guard, vector_notebook, mind, wire_log), which is on only once the file says so. `done` is False until a
 PUT says the onboarding finished (config status `setup`).
 
 Three tiers (TIERS): core, what the agent is made of, with no switch (CORE: the chat and each
@@ -199,6 +199,10 @@ BASE: tuple[Feature, ...] = (
             "How {{name}} feels, the status beside {{name}}'s name, and what {{name}} thinks between chats.",
             "Turn it off if {{name}} should have no mood, status or unspoken thoughts.",
             skills=("mind",), start_on=False),
+    Feature("wire_log", "Interaction log", "",
+            "Keeps the full model requests and raw responses of {{name}}'s replies on disk for Model requests.",
+            "Turn it off to keep only token counts and timings.",
+            start_on=False),
 )
 
 

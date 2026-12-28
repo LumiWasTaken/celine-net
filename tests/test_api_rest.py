@@ -171,6 +171,7 @@ async def test_a_replys_raw_response_is_kept_and_served(c, store):
     from fake_backend import FakeBackend
     from celine.backends.openai import OpenAIBackend
     from celine.core.bus import EventBus
+    from celine.db.migrate import wire_path
     from celine.turns import store as turns
     from celine.turns.cancel import Token
     from celine.turns.runner import run_turn
@@ -180,10 +181,26 @@ async def test_a_replys_raw_response_is_kept_and_served(c, store):
            '"usage":{"prompt_tokens":3,"completion_tokens":1}}\n\ndata: [DONE]\n\n')
     events = [e async for e in OpenAIBackend._parse(SimpleNamespace(cfg=SimpleNamespace(label="gpu"), model="m"),
                                                  httpx.Response(200, text=sse))]
+
+    # Default (wire_log off): no wire.db file and raw is None.
+    cid_off = await conversations.create(store)
+    await user_says(store, cid_off, "hi")
+    turn_off = await turns.claim(store, "w")
+    await run_turn(turn_off, store, c.cfg, FakeBackend(events), EventBus(),
+                   Token(turn_off["id"]))
+    snap_off = (await c.get(f"/api/conversations/{cid_off}")).json()
+    mid_off = [m for m in snap_off["messages"] if m["role"] == "assistant"][-1]["id"]
+    assert not wire_path(store.db_path).exists()
+    assert (await c.get(f"/api/conversations/{cid_off}/messages/{mid_off}/raw")).json() == {
+        "raw": None}
+
+    # With wire_log on: raw response is persisted in wire.db and served.
+    store.set_wire(True)
     cid = await conversations.create(store)
     await user_says(store, cid, "hi")
     turn = await turns.claim(store, "w")
     await run_turn(turn, store, c.cfg, FakeBackend(events), EventBus(), Token(turn["id"]))
+    assert wire_path(store.db_path).is_file()
     snap = (await c.get(f"/api/conversations/{cid}")).json()
     mid = [m for m in snap["messages"] if m["role"] == "assistant"][-1]["id"]
     raw = (await c.get(f"/api/conversations/{cid}/messages/{mid}/raw")).json()["raw"]
@@ -198,28 +215,54 @@ async def test_a_replys_raw_response_is_kept_and_served(c, store):
 
 
 async def test_every_request_a_reply_sent_is_kept_and_served(c, store):
-    """turns/store.record_usage keeps the request with the numbers; the route gives
-    the steps back, bodies as they went out."""
+    """turns/store.record_usage keeps step counts and timings always, and request
+    bodies in wire.db while wire_log is on."""
     from chat_fixtures import user_says
+    from celine.db.migrate import wire_path
     from celine.turns import store as turns
+    body = {"model": "m", "messages": [{"role": "system", "content": "be nice"},
+                                       {"role": "user", "content": "hi"}],
+            "tools": [], "logit_bias": [["\u2014", -100.0]]}
+
+    # Default (wire_log off): metadata rows are kept, bodies are {}, wire_log is False.
+    cid_off = await conversations.create(store)
+    await user_says(store, cid_off, "hi")
+    t_off = await turns.claim(store, "w")
+    mid_off = await tree.start_assistant_message(store, cid_off, t_off["root_message_id"],
+                                                 t_off["id"])
+    await turns.record_usage(store, cid_off, t_off["id"], {
+        "message_id": mid_off, "iteration": 0, "estimate": 40, "prompt_tokens": 42,
+        "completion_tokens": 7, "window": 65536, "finish_reason": "stop",
+        "first_token_ms": 120, "cache_read": 10},
+        request={"provider": "swap", "model": "m", "body": body})
+    assert not wire_path(store.db_path).exists()
+    res_off = (await c.get(f"/api/conversations/{cid_off}/messages/{mid_off}/requests")).json()
+    assert res_off["wire_log"] is False
+    assert len(res_off["requests"]) == 1
+    assert res_off["requests"][0]["body"] == {}
+    assert res_off["requests"][0]["prompt_tokens"] == 42
+    assert res_off["requests"][0]["first_token_ms"] == 120
+    assert res_off["requests"][0]["cache_read"] == 10
+
+    # With wire_log on: compressed bodies are kept in wire.db and served back.
+    store.set_wire(True)
     cid = await conversations.create(store)
     await user_says(store, cid, "hi")
     turn = await turns.claim(store, "w")
     mid = await tree.start_assistant_message(store, cid, turn["root_message_id"], turn["id"])
-    body = {"model": "m", "messages": [{"role": "system", "content": "be nice"},
-                                       {"role": "user", "content": "hi"}],
-            "tools": [], "logit_bias": [["\u2014", -100.0]]}
     for step in (0, 1):
         await turns.record_usage(store, cid, turn["id"], {
             "message_id": mid, "iteration": step, "estimate": 40, "prompt_tokens": 42,
             "completion_tokens": 7, "window": 65536, "finish_reason": "stop"},
             request={"provider": "swap", "model": "m", "body": body})
-    got = (await c.get(f"/api/conversations/{cid}/messages/{mid}/requests")).json()["requests"]
+    res = (await c.get(f"/api/conversations/{cid}/messages/{mid}/requests")).json()
+    assert res["wire_log"] is True
+    got = res["requests"]
     assert [r["step"] for r in got] == [0, 1]
     assert got[0]["body"] == body and got[0]["model"] == "m" and got[0]["provider"] == "swap"
     assert got[1]["prompt_tokens"] == 42 and got[1]["window"] == 65536
     assert (await c.get(f"/api/conversations/{cid}/messages/nope/requests")).json() == \
-            {"requests": [], "guard": []}
+            {"requests": [], "guard": [], "wire_log": True}
 
 
 async def test_a_conversation_is_a_chat_of_a_kind_fixed_at_creation(c, store):

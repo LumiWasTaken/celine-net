@@ -63,11 +63,11 @@ def _load_config(load=boot.load) -> config_mod.Config:
         _refuse(str(e))
 
 
-def migrated(db_path: Path) -> int:
+def migrated(db_path: Path, *, wire: bool = False) -> int:
     """Every database at this build's schema (db/migrate.py migrate_all). -> celine.db's
     version. A database it cannot bring there ends the start with the reason."""
     try:
-        return db_migrate.migrate_all(db_path)
+        return db_migrate.migrate_all(db_path, wire=wire)
     except (db_migrate.Failed, sqlite3.Error) as e:
         _refuse(str(e))
 
@@ -129,10 +129,16 @@ def preflight(argv: argparse.Namespace) -> config_mod.Config:
         log.info("keys made", extra={"event": "keys.made", "files": made,
                                      "dir": str(cfg.data_dir / "keys"),
                                      "public_dir": str(keys.public_dir(cfg.data_dir))})
-    from .settings import files as settings_files, seed
+    from .settings import features, files as settings_files, seed
     seed.seed(settings_files.settings_dir(cfg))    # the context shares: copied once
     version = migrated(cfg.db_path)
     cfg = _load_config()                            # everything, its row too
+    if features.on(cfg, "wire_log"):
+        try:
+            db_migrate.migrate(db_migrate.wire_path(cfg.db_path),
+                               db_migrate.WIRE_MIGRATIONS)
+        except (db_migrate.Failed, sqlite3.Error) as e:
+            _refuse(str(e))
     cfg.server.update(reload.CLI_SERVER)
     set_secrets(cfg.secrets())
     use_zone(cfg)
@@ -149,10 +155,13 @@ def preflight(argv: argparse.Namespace) -> config_mod.Config:
 def build_app(cfg: config_mod.Config, dev: bool) -> FastAPI:
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
+        from .settings import features     # what is on now (hot: core/runners.py)
+        from .core.runners import Runner, Runners
         prev_services = app.state.services
         services = app.state.services = Services(cfg=cfg)
         bus = services.bus = EventBus()
-        store = services.store = Store(cfg.db_path, bus=bus, cfg=cfg)
+        store = services.store = Store(cfg.db_path, bus=bus, cfg=cfg,
+                                       wire=features.on(cfg, "wire_log"))
         kbs = None
         async with anyio.create_task_group() as store_tg:
             try:
@@ -166,8 +175,6 @@ def build_app(cfg: config_mod.Config, dev: bool) -> FastAPI:
                 # the one LLM queue and router, before anything that asks a model (document
                 # descriptions start with the first scan, captions with their scheduler)
                 llm = services.llm = llm_mod.LLM(cfg, store.emit_global)
-                from .settings import features     # what is on now (hot: core/runners.py)
-                from .core.runners import Runner, Runners
                 on = features.effective(cfg.settings.features)
                 runners = services.runners = Runners()
 

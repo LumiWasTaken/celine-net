@@ -284,6 +284,7 @@ async def test_what_the_agent_reads_from_the_file_is_stored_nowhere(vault_app, s
          Done(reason="tool_calls")],
         [TextDelta(f"It is {pw[:12]}"), TextDelta(f"{pw[12:]}, friend."),
          Done(reason="stop", raw={"text": f"It is {pw}"})]])
+    store.set_wire(True)
     cid = await conversations.create(store)
     await user_says(store, cid, "what is the example-shop password?")
     turn = await turns.claim(store, "w")
@@ -293,7 +294,7 @@ async def test_what_the_agent_reads_from_the_file_is_stored_nowhere(vault_app, s
         *(r[0] for r in c.execute("SELECT content FROM messages")),
         *(f"{r[0]} {r[1]} {r[2]}" for r in c.execute(
             "SELECT arguments, display, withheld_output FROM tool_calls")),
-        *(r[0] for r in c.execute("SELECT body FROM raw_responses")),
+        *(r[0] for r in c.execute("SELECT body FROM wire.raw_responses")),
         *(r[0] for r in c.execute("SELECT data FROM events"))])
     assert "It is ****, friend." in rows
     assert not [r for r in rows if r and (pw[:12] in r or pw[12:] in r)]

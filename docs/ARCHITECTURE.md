@@ -13,8 +13,8 @@ celine-net/
 ├── start.sh                    ./start.sh | dev | --port N
 ├── config/                     hand-written TOML (see Configuration)
 ├── var/                        gitignored, created on first run
-│   ├── celine.db               the database
-│   ├── log.db                  the logs: events, the global feed, requests, raw responses
+│   ├── celine.db               the database: state, events, step counts and timings
+│   ├── wire.db                 optional: model request bodies and raw responses (Interaction log)
 │   ├── settings/, secrets/     what Settings writes; API keys, mode 600
 │   ├── blobs/                  attachments, content-addressed
 │   ├── notebook/, documents/   its notebook (its index .index.db in it); your Documents
@@ -55,7 +55,8 @@ query file.
    `"on"` the public origin must be one passkeys work with (`auth/`, docs/DEPLOY.md
    "Login").
 4. Port is checked so "already running" is a sentence and not a traceback.
-5. `var/celine.db`, `var/log.db` and `var/notebook/.index.db` are migrated, each its own chain.
+5. `var/celine.db` and `var/notebook/.index.db` (plus `var/wire.db` while Interaction
+   log is on) are migrated, each its own chain.
 
 Then the lifespan starts the parts in order: the store; the LLM queue and its Router
 (before anything that may ask a model); the knowledge bases and their schedulers; the
@@ -127,8 +128,8 @@ a save applies at once. They are listed here in the page's sections (`general.GR
 | `document_pdf_pages` | PDF pages read | 5000 | pages read of one PDF |
 | `document_pdf_seconds` | PDF read time limit | 600 | time spent reading one PDF, looked at between pages |
 | `events_keep` | Stream events per chat | 500 | live-update events kept per conversation once it is idle; a page further behind resyncs |
-| `backup_keep_days` | Backups kept | 7 | nights of backups kept |
-| `requests_keep` | Model requests kept | 30 | days a model request body is kept in log.db, its row with the token counts and times stays; 0 keeps the body forever |
+| `backup_keep_days` | Backups kept | 0 | nights of app backups kept; 0 turns nightly backups off |
+| `requests_keep` | Model requests kept | 30 | days a model request body is kept in wire.db while Interaction log is on; its row in celine.db with token counts and timings stays; 0 keeps bodies forever |
 
 FIELDS also holds the settings shown on other pages: `user_name` (Your name, default
 "User"), `timezone` (Time zone, UTC) and `user_bio` (About you) in General's You section
@@ -248,39 +249,41 @@ and the last good values stay. No model roles is not a problem.
 
 ## Database
 
-Three files. `var/celine.db` is the state: `db/migrations/0001_schema.sql` is its whole
-schema. `var/log.db` is the append-only part, pruned by count: `events`
-(each conversation's log), `global_events` (the feed every page follows), `requests` and
-`raw_responses` (what went to and came from the model), `terminal_commands`;
-`db/migrations/log/0001_schema.sql`. Every file keeps its version in its header
-(`PRAGMA user_version`). The notebook's index
-(`notebook_index`, `notebook_fts`, and with Vector Notebook the semantic
-`notebook_semantic_state`, `notebook_sections`, `notebook_vecs`, `notebook_meta`) is
-`var/notebook/.index.db`, beside the notes and backed up with them;
-`db/migrations/notebook/0001_schema.sql` and `0002_sections.sql`; startup's reconcile
-rebuilds it from the files (a content hash, so an equal-length edit is reindexed). The `Store` opens celine.db and attaches log.db as `log` and
-the index as `notebook` on the same connection, so a write spans them in one transaction
-and a read joins across them in one SQL; the attached files have no foreign keys into
-celine.db, so a purge deletes their rows by name (`conversations/store.py`,
-`terminals/store.py`). WAL, foreign keys on, busy timeout 5 s. A file older than its
-first migration stops the server; later numbered migrations apply on top, in one
-transaction each ([dev.md](dev.md)). Before a migration changes a file with data, the
-file is copied beside it as `<file>.pre-<version>.bak`; the last three are kept.
+`var/celine.db` holds the app's state and operational logs in one WAL file:
+`conversations`, `messages` (with `messages_fts` over `messages_fts_view`, indexing
+settled `streaming = 0` user and assistant rows), `tool_calls`, `turns`, `events` (each
+conversation's log), `global_events` (the feed every page follows), `terminal_commands`,
+`requests` (every step's provider, model, token counts and timings), `jobs`,
+`compactions`, `context_state`, `attachments`, `blobs`, `terminals`, `missions`,
+`artifacts`, `intercom` and its deliveries, and `agent` (the agent's one row). Every
+SQLite file records each applied migration in `schema_migrations(version, name,
+applied_at)` and keeps its version in `PRAGMA user_version`.
 
-Main tables: `conversations`, `messages`, `tool_calls`, `turns`, `events`,
-`global_events`, `jobs`, `compactions`, `context_state`, `attachments`, `blobs`,
-`notebook_index`, `terminals`, `missions`, `artifacts`, `intercom` and its deliveries,
-`requests` (every model request a reply's steps sent, zlib-compressed, with the server's
-token counts and the known secrets masked; `GET .../messages/{mid}/requests`), and `agent`
-(the agent's one row). Each module keeps its rows next to its code as plain functions over the
-core `Store`.
+The notebook's index (`notebook_index`, `notebook_fts`, and with Vector Notebook the
+semantic `notebook_semantic_state`, `notebook_sections`, `notebook_vecs`,
+`notebook_meta`) is `var/notebook/.index.db`, beside the notes (`db/migrations/notebook/`);
+startup's reconcile rebuilds it from the files (a content hash, so an equal-length edit
+is reindexed), and nightly backups and `celine export` leave `.index.db*` out.
+
+While Interaction log (`wire_log` in Settings, Features; off by default) is on, `Store`
+also attaches `var/wire.db` (`db/migrations/wire/0001_schema.sql`) as `wire`, keeping
+compressed wire payloads in `request_bodies` and raw provider payloads in `raw_responses`.
+Toggling Interaction log in Settings attaches or detaches `wire.db` at runtime. Purging a
+conversation or deleting a message removes its rows from `celine.db` and, when `wire.db`
+exists on disk, from `wire.db` whether attached or detached. WAL, foreign keys on, busy
+timeout 5 s. A file older than its first migration stops the server; later numbered
+migrations apply on top, in one transaction each ([dev.md](dev.md)). Before a migration
+changes a file with data, the file is copied beside it as `<file>.pre-<version>.bak`; the
+last three are kept. Each module keeps its rows next to its code as plain functions over
+the core `Store`.
 
 `messages.author` is `user` (the user's own message as typed), `model` or `intercom`
 (everything else that is not its own); every user-role message has `intercom_id`, the
 intercom row it was delivered from. `messages.meta` is json with only what is not the
 default: on a reply, `thinking` (the thinking blocks its provider signed; read only by
 the context view, never sent to clients; an edited or continued version takes the meta
-without it, since a signature belongs to its text) and `quiet` from the message's turn
+without it, since a signature belongs to its text), `files` (changed files reported by a
+drone step, read by `sub_agents/report.py`) and `quiet` from the message's turn
 (`turns.quiet`: a turn that shows only its tool calls). A deleted message is gone at once,
 with every message after it in its branch; there is no message trash.
 
@@ -307,9 +310,10 @@ running`).
 At startup and every ten minutes after (`keep_pruned`), `prune_events` drops all but the last `events_keep`
 entries of every idle conversation and raises `trim_below`, keeping what the snapshot
 reads back (`images.notice`, `llm.queue` with `fallback`); the global feed keeps its newest
-20000 rows (`GLOBAL_KEEP`). A client resuming from below gets `resync`. At startup it
-also empties the body of each of the `requests` older than `requests_keep` days (30 by
-default; 0 keeps them); the row keeps its model, token counts and times.
+20000 rows (`GLOBAL_KEEP`). A client resuming from below gets `resync`. While Interaction
+log is on, it also deletes `wire.request_bodies` rows older than `requests_keep` days
+(30 by default; 0 keeps them); the `requests` rows in `celine.db` keep their model, token
+counts and timings.
 
 ### The message tree
 

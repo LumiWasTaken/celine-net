@@ -148,12 +148,14 @@ async def raw_response(request: Request, cid: str, mid: str) -> dict:
 @router.get("/conversations/{cid}/messages/{mid}/requests")
 async def requests_sent(request: Request, cid: str, mid: str) -> dict:
     """Every request that streamed into this reply, as it went out, one per step
-    (turns/store.requests_of), and the guard's decisions on its calls (`guard`: one
-    row per call the judge looked at, "waiting" while it has not answered)."""
+    (turns/store.requests_of), the guard's decisions on its calls (`guard`: one row per
+    call the judge looked at, "waiting" while it has not answered), and whether
+    Interaction log (`wire_log`) is on."""
     from ..guard import store as guard_decisions
-    store = store_of(request)
-    return {"requests": await turns.requests_of(store, mid),
-            "guard": await store.read(lambda c: guard_decisions.of_message(c, mid))}
+    db = store_of(request)
+    return {"requests": await turns.requests_of(db, mid),
+            "guard": await db.read(lambda c: guard_decisions.of_message(c, mid)),
+            "wire_log": bool(db.wire)}
 
 
 class ConversationPatch(BaseModel):
@@ -511,10 +513,9 @@ async def siblings(request: Request, cid: str, mid: str) -> dict:
 @router.delete("/conversations/{cid}/messages/{mid}")
 async def delete_message(request: Request, cid: str, mid: str) -> dict:
     """The message removed for good with everything after it in its branch
-    (store.delete_message_sync). -> {message_ids, active_leaf_id}."""
-    db = store_of(request)
+    (store.delete_message). -> {message_ids, active_leaf_id}."""
     try:
-        return await db.write(lambda c: store.delete_message_sync(c, db, cid, mid))
+        return await store.delete_message(store_of(request), cid, mid)
     except KeyError:
         raise NotFound("message") from None
 

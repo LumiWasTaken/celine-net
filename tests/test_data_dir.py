@@ -120,7 +120,7 @@ def _tree(data: Path) -> set[str]:
     return out
 
 
-CORE = {"celine.db", "log.db", "notebook/.index.db",
+CORE = {"celine.db", "notebook/.index.db",
         "settings/context.toml", "settings/features.toml", "keys/*", "keys-public/*",
         "logs/celine.log", "secrets/push.vapid.key", "blobs/"}
 
@@ -142,6 +142,8 @@ async def test_the_unsaved_defaults_make_the_files_of_the_features_on(fresh):
     await _start()
     tree = _tree(fresh)
     assert {"kb/documents.db", "documents/", "settings/schedules/radar.toml"} <= tree
+    assert not ({"log.db", "wire.db"} & tree)
+    assert not any(p.startswith("backups") for p in tree)
 
 
 @pytest.mark.anyio
@@ -175,3 +177,49 @@ async def test_a_feature_switched_on_at_runtime_starts_its_loops_and_off_stops_t
         await until(lambda: all(running().values()))
         await put(False)
         await until(lambda: not any(running().values()))
+
+
+@pytest.mark.anyio
+async def test_wire_log_attaches_and_detaches_wire_db_at_runtime(fresh, monkeypatch):
+    from chat_fixtures import until
+    from celine.core.store import wire_attached
+    monkeypatch.setattr(features, "DEMO", True)
+    _off(fresh)
+    async with _running() as app:
+        s = app.state.services
+        base = f"http://127.0.0.1:{s.cfg.port}"
+        assert not s.store.wire and not (fresh / "wire.db").exists()
+        assert not await s.store.read(wire_attached)
+
+        async def set_wire_log(on: bool) -> None:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url=base, headers={"origin": base}) as c:
+                r = await c.put("/api/features", json={"features": {
+                    f.id: on and f.id == "wire_log" for f in features.catalog()}})
+            assert r.status_code == 200, r.text
+
+        await set_wire_log(True)
+        assert s.store.wire and (fresh / "wire.db").is_file()
+        assert await s.store.read(wire_attached)
+        assert await s.store.write(wire_attached)
+
+        await set_wire_log(False)
+        await until(lambda: not s.store.wire)
+        assert not await s.store.read(wire_attached)
+        assert not await s.store.write(wire_attached)
+
+
+def test_export_leaves_out_notebook_index_db_and_creates_no_wire_db(fresh, tmp_path):
+    from celine import boot, ops
+    from celine.db import migrate as db_migrate
+    db_migrate.migrate_all(fresh / "celine.db")
+    nb = fresh / "notebook"
+    nb.mkdir(parents=True, exist_ok=True)
+    (nb / "note.md").write_text("hello\n")
+    (nb / ".index.db.pre-2.bak").write_text("bak")
+    cfg = boot.load()
+    out = tmp_path / "export_out"
+    ops.export(cfg, out)
+    assert not (fresh / "wire.db").exists()
+    assert (out / "notebook" / "note.md").is_file()
+    assert not list((out / "notebook").glob(".index.db*"))

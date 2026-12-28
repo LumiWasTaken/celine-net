@@ -10,6 +10,7 @@ from ..core.ids import new_id, now
 from .. import errors
 from ..errors import mask, mask_all
 from ..core.states import LIVE_SQL, QUEUE_ORDER
+from ..core.store import wire_attached
 from .. import attachments as files
 from ..intercom.store import insert as intercom_insert, view
 from ..core.event_types import (
@@ -119,10 +120,11 @@ def meta_view(raw: str | None, role: str, quiet=False) -> dict:
 
 def unsigned(raw: str | None) -> str | None:
     """A stored meta for another message (an edited or continued version, a tool result
-    row) without the reply's signed thinking: its signature belongs to the old text, and
-    the API refuses a request that sends it with other text."""
+    row) without the reply's signed thinking or drone file list: they belong to the
+    original step."""
     m = json.loads(raw) if raw else {}
     m.pop("thinking", None)
+    m.pop("files", None)
     return json.dumps(m) if m else None
 
 
@@ -324,7 +326,7 @@ async def start_assistant_message(store, cid: str, parent_id: str | None,
         t = c.execute("SELECT quiet FROM turns WHERE id=?", (turn_id,)).fetchone()
         c.execute(
             "INSERT INTO messages(id,conversation_id,parent_id,role,ordinal,"
-            "turn_id,author,created_at) VALUES(?,?,?,'assistant',?,?,'model',?)",
+            "turn_id,author,created_at,streaming) VALUES(?,?,?,'assistant',?,?,'model',?,1)",
             (mid, cid, parent_id, ordinal, turn_id, now()))
         if parent_id:
             c.execute("UPDATE messages SET preferred_child_id=? WHERE id=?",
@@ -378,14 +380,18 @@ async def finish_assistant_message(store, cid: str, message_id: str, text: str,
                       "conversation_id=? AND type IN ('message.delta', 'message.reasoning') "
                       "AND json_extract(data, '$.message_id')=?", (cid, message_id))
         c.execute("UPDATE messages SET content=?, reasoning=?, "
-                  "finish_reason=coalesce(?, finish_reason) WHERE id=?",
+                  "finish_reason=coalesce(?, finish_reason), streaming=0 WHERE id=?",
                   (text, reasoning, finish_reason, message_id))
         if thinking:
             c.execute("UPDATE messages SET meta=json_set(coalesce(meta, '{}'), "
                       "'$.thinking', json(?)) WHERE id=?",
                       (json.dumps(thinking, ensure_ascii=False), message_id))
-        if raw is not None:
-            c.execute("INSERT OR REPLACE INTO raw_responses(message_id, body) VALUES(?,?)",
+        if isinstance(raw, dict) and raw.get("files"):
+            c.execute("UPDATE messages SET meta=json_set(coalesce(meta, '{}'), "
+                      "'$.files', json(?)) WHERE id=?",
+                      (json.dumps(raw["files"], ensure_ascii=False), message_id))
+        if raw is not None and wire_attached(c):
+            c.execute("INSERT OR REPLACE INTO wire.raw_responses(message_id, body) VALUES(?,?)",
                       (message_id, json.dumps(mask_all(raw), ensure_ascii=False)))
         return store.event(c, cid, MESSAGE_REWRITTEN if rewrite else MESSAGE_DONE,
                            {"message_id": message_id, "text": text,
@@ -397,19 +403,25 @@ async def finish_assistant_message(store, cid: str, message_id: str, text: str,
 async def raw_response(store, cid: str, message_id: str) -> dict | None:
     """What the server answered for this reply, None when nothing was kept. KeyError:
     no such message here."""
-    row = await store.read(lambda c: c.execute(
-        "SELECT r.body FROM messages m LEFT JOIN raw_responses r ON r.message_id = m.id "
-        "WHERE m.id=? AND m.conversation_id=?", (message_id, cid)).fetchone())
-    if row is None:
-        raise KeyError(message_id)
-    return json.loads(row["body"]) if row["body"] else None
+    def fn(c: sqlite3.Connection) -> dict | None:
+        if c.execute("SELECT 1 FROM messages WHERE id=? AND conversation_id=?",
+                     (message_id, cid)).fetchone() is None:
+            raise KeyError(message_id)
+        if not wire_attached(c):
+            return None
+        r = c.execute("SELECT body FROM wire.raw_responses WHERE message_id=?",
+                      (message_id,)).fetchone()
+        return json.loads(r["body"]) if r and r["body"] else None
+
+    return await store.read(fn)
 
 
 async def reopen_message(store, cid: str, message_id: str) -> int:
     """Continue streams into an existing reply: the client moves its cursor back. The
     reply is open again, so it has no finish reason until its stream ends."""
     def fn(c: sqlite3.Connection) -> int:
-        c.execute("UPDATE messages SET finish_reason=NULL WHERE id=?", (message_id,))
+        c.execute("UPDATE messages SET finish_reason=NULL, streaming=1 WHERE id=?",
+                  (message_id,))
         return store.event(c, cid, MESSAGE_REOPENED, {"message_id": message_id})
 
     return await store.write(fn)
@@ -437,7 +449,9 @@ async def drop_empty(store, cid: str, message_id: str) -> bool:
             here = parent
             c.execute("UPDATE conversations SET active_leaf_id=? WHERE id=?", (here, cid))
         c.execute("DELETE FROM requests WHERE message_id=?", (message_id,))
-        c.execute("DELETE FROM raw_responses WHERE message_id=?", (message_id,))
+        if wire_attached(c):
+            c.execute("DELETE FROM wire.request_bodies WHERE message_id=?", (message_id,))
+            c.execute("DELETE FROM wire.raw_responses WHERE message_id=?", (message_id,))
         c.execute("DELETE FROM messages WHERE id=?", (message_id,))
         store.event(c, cid, MESSAGE_PURGED, {"message_ids": [message_id],
                                                "active_leaf_id": here})

@@ -1,12 +1,8 @@
 """The prompt of a turn: the system prompt's pieces (system_blocks), the tail of now
-(tail_text, stored once on the message the turn answers), the tools a request carries (specs, wire_tools) and the last request as
-it went out (keep_request, last_request: /usage). The turn loop is turns/runner.py; the
-Context tab, /compact, /usage and impersonate read the same assembly from here."""
+(tail_text, stored once on the message the turn answers) and the tools a request carries
+(tool_specs, wire_tools). The turn loop is turns/runner.py; the Context tab, /compact,
+/usage and impersonate read the same assembly from here."""
 from __future__ import annotations
-
-import json
-
-import anyio
 
 from .. import clock, devices, guard, prompts
 from ..plans import flow as plan_flow
@@ -90,61 +86,6 @@ async def request_parts(store, cfg, registry, backend, cid: str):
     blocks = await system_blocks(cfg, registry, store, cid, "", carried,
                                  getattr(backend, "role", None))
     return blocks, tools, carried
-
-
-def _request_file(cfg, cid: str):
-    return cfg.data_dir / "requests" / f"{cid}.json"
-
-
-def request_rows(pieces: list[str], messages: list[dict], tools: list[dict]) -> list[dict]:
-    """A request as it reads it (/usage shows it): the system prompt's pieces and what
-    the build added to them, the tools' names, then the messages."""
-    system = "\n\n".join(pieces)
-    head = messages[0]["content"] if messages and messages[0]["role"] == "system" else None
-    added = head[len(system):].strip() if isinstance(head, str) else ""
-    rows = [{"role": "system", "name": None, "text": x} for x in [*pieces, added] if x]
-    if tools:
-        rows.append({"role": "tools", "name": None,
-                     "text": "\n".join(t["function"]["name"] for t in tools)})
-    return rows + seen(messages[1 if head is not None else 0:])
-
-
-async def keep_request(cfg, cid: str, pieces: list[str], messages: list[dict],
-                       tools: list[dict]) -> None:
-    """The request as it went out, the newest one per conversation (off the event loop:
-    it is written before every step)."""
-    path, text = _request_file(cfg, cid), json.dumps(request_rows(pieces, messages, tools))
-
-    def write() -> None:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-    await anyio.to_thread.run_sync(write)
-
-
-def last_request(cfg, cid: str) -> list[dict] | None:
-    """What keep_request kept for this conversation; None before its first request."""
-    try:
-        return json.loads(_request_file(cfg, cid).read_text())
-    except FileNotFoundError:
-        return None
-
-
-def seen(messages: list[dict]) -> list[dict]:
-    """Request messages as it reads them: the role, the tool's name on a result, and
-    the text (an image as [image]; its calls as name(arguments))."""
-    names: dict[str, str] = {}
-    out = []
-    for m in messages:
-        c = m.get("content")
-        text = c if isinstance(c, str) else "\n".join(
-            p.get("text", "") if p.get("type") == "text" else "[image]" for p in c or [])
-        calls = []
-        for t in m.get("tool_calls") or []:
-            names[t["id"]] = t["function"]["name"]
-            calls.append(f"{t['function']['name']}({t['function']['arguments']})")
-        out.append({"role": m["role"], "name": names.get(m.get("tool_call_id") or ""),
-                    "text": "\n".join(x for x in [text, *calls] if x)})
-    return out
 
 
 def kbs(registry):

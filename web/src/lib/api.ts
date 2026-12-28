@@ -706,7 +706,7 @@ export const conversationApi = {
     request<{ raw: unknown }>(`/conversations/${id}/messages/${message_id}/raw`),
   /** every request that streamed into this step, as it went out */
   requests: (id: string, message_id: string) =>
-    request<{ requests: SentRequest[] }>(`/conversations/${id}/messages/${message_id}/requests`),
+    request<{ requests: SentRequest[]; wire_log?: boolean }>(`/conversations/${id}/messages/${message_id}/requests`),
   /** the context block of the message a reply (`message_id`, its first step) answers */
   replyContext: (id: string, message_id: string) =>
     request<{ text: string; report: { mind?: OnItsMind } }>(

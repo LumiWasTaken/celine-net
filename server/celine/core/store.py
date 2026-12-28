@@ -1,6 +1,6 @@
 """The single writer, the reads around it, and the event logs: each conversation's and
-the global feed. One connection sees var/celine.db, var/log.db (attached as `log`) and
-the notebook's index (as `notebook`)."""
+the global feed. One connection sees var/celine.db, the notebook's index (as `notebook`)
+and, while Interaction log is on, var/wire.db (as `wire`)."""
 from __future__ import annotations
 
 import asyncio
@@ -18,7 +18,7 @@ from typing import Any, TypeVar
 import anyio
 import sqlite_vec
 
-from ..db.migrate import BUSY_MS, log_path, notebook_db
+from ..db.migrate import BUSY_MS, WIRE_MIGRATIONS, migrate, notebook_db, wire_path
 from .bus import EventBus, TOOL_EVENTS, for_pages, lands, place_of
 from .ids import now
 from .event_types import EVENTS_ADDED
@@ -37,18 +37,23 @@ _PRAGMAS = (
 )
 
 
-def attach(conn: sqlite3.Connection, path: Path) -> None:
-    """log.db beside `path` as `log` (events, global_events, raw_responses, requests,
-    terminal_commands) and the notebook's index as `notebook` (notebook_index,
-    notebook_fts): their tables read and write by their bare names, in the same
-    transaction as the main file's."""
-    conn.execute("ATTACH DATABASE ? AS log", (str(log_path(path)),))
+def wire_attached(conn: sqlite3.Connection) -> bool:
+    """Whether var/wire.db is attached on `conn` right now."""
+    return any(r[1] == "wire" for r in conn.execute("PRAGMA database_list"))
+
+
+def attach(conn: sqlite3.Connection, path: Path, *, wire: bool = False) -> None:
+    """The notebook's index as `notebook` (notebook_index, notebook_fts) and, while
+    `wire` is on, wire.db beside `path` as `wire` (request_bodies, raw_responses):
+    their tables read and write in the same transaction as the main file's."""
     conn.execute("ATTACH DATABASE ? AS notebook", (str(notebook_db(path)),))
-    conn.execute("PRAGMA log.synchronous=NORMAL")
     conn.execute("PRAGMA notebook.synchronous=NORMAL")
+    if wire:
+        conn.execute("ATTACH DATABASE ? AS wire", (str(wire_path(path)),))
+        conn.execute("PRAGMA wire.synchronous=NORMAL")
 
 
-def connect(path: Path) -> sqlite3.Connection:
+def connect(path: Path, *, wire: bool = False) -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     for p in _PRAGMAS:
@@ -58,7 +63,7 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.enable_load_extension(True)
     sqlite_vec.load(conn)
     conn.enable_load_extension(False)
-    attach(conn, path)
+    attach(conn, path, wire=wire)
     return conn
 
 
@@ -79,10 +84,14 @@ class _Job:
 # loop only queues a write and awaits it; a write that takes long (a lock held by
 # another process, a large prune) holds up the writes behind it, never the loop.
 class Store:
-    def __init__(self, db_path: Path, bus: EventBus | None = None, cfg=None):
+    def __init__(self, db_path: Path, bus: EventBus | None = None, cfg=None,
+                 *, wire: bool = False):
         self.db_path = db_path
         self.bus: EventBus = bus if bus is not None else EventBus()
         self.cfg = cfg              # the app's Config: what a tool call's row says (tool_words)
+        self.wire = bool(wire)
+        self._wire_lock = threading.Lock()
+        self._wire_stat: tuple[int, int] | None = None
         self.alive = False          # the writer thread runs
         self._pending: list[tuple[str, dict]] = []     # the running write's events
         self._conn: sqlite3.Connection | None = None
@@ -96,8 +105,52 @@ class Store:
         # more than reads at once (a thread-local one was left open when its thread ended)
         self._idle: queue.SimpleQueue[sqlite3.Connection] = queue.SimpleQueue()
 
+    def _ensure_wire_migrated(self) -> Path:
+        wp = wire_path(self.db_path)
+        with self._wire_lock:
+            try:
+                st = wp.stat()
+                ident = (st.st_dev, st.st_ino)
+            except FileNotFoundError:
+                ident = None
+            if ident is None or ident != self._wire_stat:
+                migrate(wp, WIRE_MIGRATIONS)
+                st = wp.stat()
+                self._wire_stat = (st.st_dev, st.st_ino)
+        return wp
+
+    def _sync_wire(self, conn: sqlite3.Connection) -> None:
+        want = self.wire
+        attached = wire_attached(conn)
+        if want and not attached:
+            wp = self._ensure_wire_migrated()
+            conn.execute("ATTACH DATABASE ? AS wire", (str(wp),))
+            conn.execute("PRAGMA wire.synchronous=NORMAL")
+        elif not want and attached:
+            conn.execute("DETACH DATABASE wire")
+
+    def set_wire(self, on: bool) -> None:
+        """Switch var/wire.db on or off across the writer and reader pool."""
+        want = bool(on)
+        if want == self.wire:
+            return
+        if want:
+            self._ensure_wire_migrated()
+            self.wire = True
+        else:
+            self.wire = False
+            while True:
+                try:
+                    self._idle.get_nowait().close()
+                except queue.Empty:
+                    break
+            if self._jobs is not None and not self._closed:
+                self.write_soon(lambda c: None)
+
     async def start(self, task_group: anyio.abc.TaskGroup) -> None:
-        self._conn = connect(self.db_path)
+        if self.wire:
+            self._ensure_wire_migrated()
+        self._conn = connect(self.db_path, wire=self.wire)
         self._loop = asyncio.get_running_loop()
         # unbounded: an awaited write waits for its own result anyway, and emit_global
         # must never block or fail a sync caller
@@ -105,7 +158,6 @@ class Store:
         self.alive = True
         threading.Thread(target=self._serve, name="store-writer", daemon=True).start()
         task_group.start_soon(self._writer, name="store-writer")
-
 
     @property
     def tool_words(self) -> dict:
@@ -150,6 +202,7 @@ class Store:
             while (job := self._jobs.get()) is not None:
                 self._pending = job.events
                 try:
+                    self._sync_wire(conn)
                     conn.execute("BEGIN IMMEDIATE")
                     try:
                         job.result = job.ctx.run(job.fn, conn) if job.ctx else job.fn(conn)
@@ -163,7 +216,9 @@ class Store:
                     job.events.clear()          # nothing of it landed
                 self._pending = []
                 self._to_loop(self._finish, job)
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            conn.execute("PRAGMA main.wal_checkpoint(TRUNCATE)")
+            if wire_attached(conn):
+                conn.execute("PRAGMA wire.wal_checkpoint(TRUNCATE)")
         finally:
             conn.close()
             self._conn = None
@@ -213,7 +268,10 @@ class Store:
             try:
                 conn = self._idle.get_nowait()
             except queue.Empty:
-                conn = connect(self.db_path)
+                if self.wire:
+                    self._ensure_wire_migrated()
+                conn = connect(self.db_path, wire=self.wire)
+            self._sync_wire(conn)
             conn.execute("BEGIN DEFERRED")
             try:
                 out = fn(conn)
@@ -224,11 +282,12 @@ class Store:
                     conn.execute("ROLLBACK")
                 raise
             finally:
-                if self._closed:
+                attached = wire_attached(conn)
+                if self._closed or attached != self.wire:
                     conn.close()
                 else:
                     self._idle.put(conn)
-                    if self._closed:
+                    if self._closed or attached != self.wire:
                         while True:
                             try:
                                 self._idle.get_nowait().close()

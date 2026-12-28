@@ -52,3 +52,34 @@ async def test_every_place_finds_its_words_with_a_count_and_a_link(store):
         # an archive operator narrows the Messages archive alone
         assert (await http.get("/api/search", params={"q": "tides has:photo"})).json() == \
             {"places": []}
+
+
+async def test_search_skips_streaming_and_tool_rows_and_indexes_settled_replies(store):
+    from celine.conversations import tree
+    from celine.turns import store as turns
+
+    chat = await conversations.create(store, "Live stream")
+    umid, tid, _ = await user_says(store, chat, "check the harbor")
+    await turns.claim(store, "w")
+    mid = await tree.start_assistant_message(store, chat, umid, tid)
+    await tree.append_delta(store, chat, mid, "anchoragebeacon", "anchoragebeacon")
+    await store.write(lambda c: tree.insert_tool_result(
+        c, "tool-row-1", chat, mid, "toolonlyharborword", 0, "2026-10-30T10:00:00+00:00"))
+
+    app = FastAPI()
+    app.state.services = Services(store=store)
+    install_error_handler(app)
+    app.include_router(search_api.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                 base_url="http://t") as http:
+        assert (await http.get("/api/search",
+                               params={"q": "anchoragebeacon"})).json()["places"] == []
+        assert (await http.get("/api/search",
+                               params={"q": "toolonlyharborword"})).json()["places"] == []
+        await tree.finish_assistant_message(store, chat, mid, "anchoragebeacon",
+                                            finish_reason="stop")
+        await turns.transition(store, tid, chat, "done")
+        places = (await http.get("/api/search",
+                                 params={"q": "anchoragebeacon"})).json()["places"]
+        assert [p["place"] for p in places] == ["celine"]
+        assert places[0]["count"] == 1

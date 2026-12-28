@@ -111,7 +111,7 @@ default). Each service mounts only its own folder and its own read-only verifier
 
 | Folder | Mounted in | Holds |
 |---|---|---|
-| `app/` | `celine` at `/data/app` | `celine.db` (conversations, settings state), `log.db` (events, requests), `kb/` (the archive: one database per source, Documents), `notebook/` (your agent's notebook and its index), `documents/` and `blobs/` (files), `settings/` (what Settings saves), `secrets/` (keys typed into Settings, mode 600), `keys/` (the stack's private `*.key` files, mode 600), `prompts/` (your edits on Settings, Advanced, Prompts), `backups/` (see Backups), `terminals/` (everything its terminals printed), `logs/` |
+| `app/` | `celine` at `/data/app` | `celine.db` (conversations, events, step token counts and timings, settings state), optional `wire.db` (full model requests and raw responses while Interaction log is on), `kb/` (the archive: one database per source, Documents), `notebook/` (your agent's notebook and its index), `documents/` and `blobs/` (files), `settings/` (what Settings saves), `secrets/` (keys typed into Settings, mode 600), `keys/` (the stack's private `*.key` files, mode 600), `prompts/` (your edits on Settings, Advanced, Prompts), `backups/` (see Backups), `terminals/` (everything its terminals printed), `logs/` |
 | `keys-public/` | `celine` at `/data/keys-public`; subdirs `:ro` at `/etc/celine-keys/<service>` | Per-service derived verifiers (`0755` subdirs): `shellbox/` (`shell.hash`, `shellbox-llm.key`), `browser/` (`browser.hash`), `connectors/` (`connector-clients`), `searxng/` (`settings.yml`, `limiter.toml`) |
 | `discord-link/` | `discord-link` at `/data` | `token` (the Discord login, mode 600), `state.db` (the journal, the chosen DMs and servers), `media/`, `lock` |
 | `wa-link/` | `wa-link` at `/data` | `store.db` (the linked device), `state/` (the journal, media, lock) |
@@ -136,11 +136,11 @@ in the app go to `app/settings/` and `app/secrets/`, edited prompts to `app/prom
 
 ## Backups
 
-The app keeps its own nightly backups at the start of each day's first Routine run
-(`server/celine/schedules/backups.py`): its notebook as `backups/notebook/<date>.tar.xz`,
-the database as `backups/db/<date>.db.xz` and the log database as
-`backups/log/<date>.db.xz` in `./data/app/`. It keeps them for the days set in Settings,
-Advanced, Backups kept (default 7).
+The app can keep nightly backups at the start of each day's first Routine run
+(`server/celine/schedules/backups.py`) when Settings, Advanced, Backups kept is above 0
+(default 0, off): its notebook (notes, `.versions` and `.trash`, leaving out the
+rebuildable `.index.db` files) as `backups/notebook/<date>.tar.xz` and the database as
+`backups/db/<date>.db.xz` in `./data/app/`.
 
 For a full copy, stop the stack (the databases are SQLite in WAL mode), archive `./data`
 with numeric ownership preserved, and start again:

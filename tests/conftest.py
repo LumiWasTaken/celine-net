@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from celine.db.migrate import log_path, migrate_all, notebook_db
+from celine.db.migrate import migrate_all, notebook_db
 from celine.core.store import Store
 
 
@@ -121,7 +121,6 @@ def _scratch_data_dir(tmp_path, monkeypatch, _template_db):
     monkeypatch.setenv("CELINE_DATA_DIR", str(tmp_path / "var"))
     (tmp_path / "var").mkdir()
     shutil.copyfile(_template_db, tmp_path / "var" / "celine.db")
-    shutil.copyfile(log_path(_template_db), tmp_path / "var" / "log.db")
     (tmp_path / "var" / "notebook").mkdir()
     shutil.copyfile(notebook_db(_template_db), tmp_path / "var" / "notebook" / ".index.db")
     # as after Setup saved the features: every feature on, shares too, which is on only

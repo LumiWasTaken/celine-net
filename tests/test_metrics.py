@@ -211,9 +211,9 @@ async def test_a_turn_counts_its_reason_tokens_and_context(store):
     def fn(c):
         c.execute("UPDATE turns SET state='failed', reason_code='busy' WHERE id=?", (tid,))
         for step, prompt in ((0, 1200), (1, 1500)):
-            c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, body, "
+            c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, "
                       "prompt_tokens, completion_tokens, created_at) "
-                      "VALUES('m', ?, ?, 'p', 'm', x'', ?, 5, 'x')", (step, tid, prompt))
+                      "VALUES('m', ?, ?, 'p', 'm', ?, 5, 'x')", (step, tid, prompt))
     await store.write(fn)
     failed = value("celine_turns_total", origin="owner", outcome="failed", reason="busy")
     tin = value("celine_turn_tokens_total", origin="owner", direction="in")

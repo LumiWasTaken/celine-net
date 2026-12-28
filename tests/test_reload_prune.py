@@ -169,23 +169,28 @@ async def test_a_hand_edit_of_the_features_file_stops_the_runner(store, monkeypa
 
 async def test_request_bodies_past_requests_keep_days_go_with_the_prune(store, clock,
                                                                          monkeypatch):
-    """The body goes, the row with its numbers stays, and the request view reads {}."""
+    """The body in wire.request_bodies goes, the row with its numbers in requests stays,
+    and the request view reads {}."""
     from celine.settings import general
     from celine.turns import store as turns
     assert general.value({}, "requests_keep") == 30
     monkeypatch.setattr(conversations, "now", clock.iso)
+    store.set_wire(True)
 
     def add(c):
         for mid, days in (("old", 8), ("new", 6)):
             c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, "
-                      "body, prompt_tokens, created_at) VALUES(?, 0, 't', 'p', 'm', ?, 7, ?)",
-                      (mid, zlib.compress(b'{"messages": []}'), clock.iso(-days * 86400)))
+                      "prompt_tokens, created_at) VALUES(?, 0, 't', 'p', 'm', 7, ?)",
+                      (mid, clock.iso(-days * 86400)))
+            c.execute("INSERT INTO wire.request_bodies(message_id, step, body) "
+                      "VALUES(?, 0, ?)", (mid, zlib.compress(b'{"messages": []}')))
     await store.write(add)
 
     def left():
         return store.read(lambda c: [tuple(r) for r in c.execute(
-            "SELECT message_id, length(body) > 0, prompt_tokens FROM requests "
-            "ORDER BY message_id")])
+            "SELECT r.message_id, b.body IS NOT NULL, r.prompt_tokens FROM requests r "
+            "LEFT JOIN wire.request_bodies b ON b.message_id = r.message_id "
+            "AND b.step = r.step ORDER BY r.message_id")])
     await conversations.prune_events(store, keep=500)
     assert await left() == [("new", 1, 7), ("old", 1, 7)]
     await conversations.prune_events(store, keep=500, requests_days=7)

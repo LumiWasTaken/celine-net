@@ -14,6 +14,7 @@ from .. import attachments as files
 from ..conversations import tree, view
 from ..core.ids import new_id, now
 from ..core.states import LIVE, LIVE_SQL, QUEUE_ORDER, TERMINAL
+from ..core.store import wire_attached
 from ..errors import MISSION_STOPPED, mask_all
 from ..guard import mark
 from ..skills import words
@@ -116,6 +117,8 @@ def set_state(c: sqlite3.Connection, store, cid: str, turn_id: str, final: str,
               (final, reason_, code, cut if final == "done" else None,
                now() if final in TERMINAL else None, turn_id))
     if final in TERMINAL:
+        c.execute("UPDATE messages SET streaming=0 WHERE turn_id=? AND streaming=1",
+                  (turn_id,))
         settle_open_calls(c, store, cid, turn_id, _SETTLE_WHY.get(final, "the turn ended"))
     data: dict = {"reason": reason_}
     if code:
@@ -485,31 +488,37 @@ async def set_backend(store, turn_id: str, backend_id: str, model: str) -> None:
 async def record_usage(store, cid: str, turn_id: str, data: dict,
                        request: dict | None = None) -> None:
     """One model call's numbers: `context.usage` in the log (not rendered), and
-    turns.iterations. `request` ({provider, model, body}, the call as it went out) is
-    kept in `requests` with the numbers, one row per step of the reply, for good. The
-    body is packed on a reader, so the single writer only inserts it."""
+    turns.iterations. `request` ({provider, model, body}, the call as it went out)
+    records its counts and timings in `requests`, one row per step of the reply, and
+    packs its body into `wire.request_bodies` while Interaction log is on."""
     step = int(data.get("iteration") or 0)
+    has_req = request is not None and bool(data.get("message_id"))
     packed = None
-    if request is not None and data.get("message_id"):
+    if has_req and store.wire:
         packed = await store.read(lambda c: pack_body(c, request.get("body")))
 
     def fn(c: sqlite3.Connection) -> None:
         c.execute("UPDATE turns SET iterations = max(iterations, ?) WHERE id=?",
                   (step + 1, turn_id))
         store.event(c, cid, CONTEXT_USAGE, {"turn_id": turn_id, **data})
-        if packed is not None:
+        if has_req:
             c.execute(
                 "INSERT OR REPLACE INTO requests(message_id, step, turn_id, provider, "
-                "model, body, estimate, prompt_tokens, completion_tokens, window, "
+                "model, estimate, prompt_tokens, completion_tokens, window, "
                 "finish_reason, first_token_ms, cache_read, created_at) "
-                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (data["message_id"], step, turn_id,
                  request.get("provider", ""), request.get("model", ""),
-                 packed,
                  data.get("estimate"), data.get("prompt_tokens"),
                  data.get("completion_tokens"), data.get("window"),
                  data.get("finish_reason"), data.get("first_token_ms"),
                  data.get("cache_read"), now()))
+            if wire_attached(c):
+                body_bytes = packed if packed is not None else pack_body(c, request.get("body"))
+                c.execute(
+                    "INSERT OR REPLACE INTO wire.request_bodies(message_id, step, body) "
+                    "VALUES(?,?,?)",
+                    (data["message_id"], step, body_bytes))
 
     await store.write(fn)
 
@@ -518,9 +527,8 @@ BLOB = "blob:"     # an image in a stored request body: blob:<sha256>, its bytes
 
 
 def pack_body(c: sqlite3.Connection, body) -> bytes:
-    """A request body as `requests` keeps it: the known secrets masked (errors.mask_all,
-    as raw_responses), every image whose bytes are a blob as `blob:<sha256>` (they were
-    about 65% of the bytes), zlib(json)."""
+    """A request body as `wire.request_bodies` keeps it: the known secrets masked
+    (errors.mask_all), every image whose bytes are a blob as `blob:<sha256>`, zlib(json)."""
     return zlib.compress(json.dumps(mask_all(_refs(c, body)), ensure_ascii=False,
                                     default=str).encode())
 
@@ -552,10 +560,21 @@ def _ref(c: sqlite3.Connection, b64: str, whole: str | None = None) -> str:
 
 async def requests_of(store, message_id: str) -> list[dict]:
     """Every step's request that streamed into one reply, oldest first, the body as
-    it went out ({} once the prune emptied it: conversations.prune_events)."""
+    it went out ({} when Interaction log was off or once the prune deleted it)."""
     def fn(c: sqlite3.Connection) -> list[dict]:
-        rows = c.execute("SELECT * FROM requests WHERE message_id=? ORDER BY step",
-                         (message_id,)).fetchall()
+        if wire_attached(c):
+            rows = c.execute(
+                "SELECT r.*, b.body FROM requests r "
+                "LEFT JOIN wire.request_bodies b "
+                "ON b.message_id = r.message_id AND b.step = r.step "
+                "WHERE r.message_id=? ORDER BY r.step",
+                (message_id,),
+            ).fetchall()
+        else:
+            rows = c.execute(
+                "SELECT *, NULL AS body FROM requests WHERE message_id=? ORDER BY step",
+                (message_id,),
+            ).fetchall()
         return [{**{k: r[k] for k in r.keys() if k != "body"},
                  "body": json.loads(zlib.decompress(r["body"])) if r["body"] else {}}
                 for r in rows]

@@ -135,11 +135,12 @@ FIELDS: list[dict[str, Any]] = [
     _number("Storage", "events_keep", "Stream events per chat", "entries", 0, 1_000_000, 500,
             "How many live-update events an idle chat keeps; a page further behind reloads "
             "the chat."),
-    _number("Storage", "backup_keep_days", "Backups kept", "days", 1, 3650, 7,
-            "How long a backup is kept before it is deleted."),
+    _number("Storage", "backup_keep_days", "Backups kept", "days", 0, 3650, 0,
+            "How many nights of app backups are kept. 0 turns nightly backups off.",
+            zero="Off"),
     _number("Storage", "requests_keep", "Model requests kept", "days", 0, 36_500, 30,
-            "How long to keep what each step sent to its model; its token counts and "
-            "times stay. 0 keeps it forever."),
+            "How long Interaction log keeps each model request body; token counts and "
+            "timings stay. 0 keeps bodies forever."),
 ]
 
 

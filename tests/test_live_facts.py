@@ -215,8 +215,8 @@ async def test_a_report_carries_the_models_tokens_and_seconds(store):
                 ("m1", "t1", "gpu/b", 1000, 100, "2026-10-29T11:00:10.000+00:00"),
                 ("m2", "t2", "home/a", 2345, 600, "2026-10-29T11:01:01.000+00:00")):
             c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, "
-                      "body, prompt_tokens, completion_tokens, created_at) "
-                      "VALUES(?,0,?,?,?,x'',?,?,?)", (mid, tid, ref, ref, p, o, at))
+                      "prompt_tokens, completion_tokens, created_at) "
+                      "VALUES(?,0,?,?,?, ?,?,?)", (mid, tid, ref, ref, p, o, at))
         # its last report came between t0 and t1: t0 is in that one
         c.execute("INSERT INTO intercom(created_at, from_addr, to_addr, kind) "
                   "VALUES('2026-10-29T10:30:00.000+00:00', ?, ?, 'report')",

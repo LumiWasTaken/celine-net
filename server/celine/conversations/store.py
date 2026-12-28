@@ -5,6 +5,7 @@ import json
 import logging
 import sqlite3
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import anyio
 
@@ -12,6 +13,8 @@ from .. import homes
 from ..hold import held, held_sql
 from ..core.ids import iso, new_id, now
 from ..core.states import LIVE_SQL
+from ..core.store import wire_attached
+from ..db.migrate import BUSY_MS, wire_path
 from ..kb.chat import fts_candidates, is_query_error
 from . import tree
 from ..core.event_types import (
@@ -223,9 +226,10 @@ _OWNERS = ("conversation_id",)
 
 
 def _tables(c: sqlite3.Connection) -> list[str]:
-    """The app's own tables (no full-text shadow tables, no sqlite_*)."""
+    """The app's own tables (no full-text shadow tables, no schema_migrations, no sqlite_*)."""
     return [r[0] for r in c.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+        "AND name != 'schema_migrations' "
         "AND name NOT LIKE '%_fts%' AND sql NOT LIKE 'CREATE VIRTUAL%'")]
 
 
@@ -271,13 +275,40 @@ def _drop_kv(c: sqlite3.Connection, names: set[str]) -> None:
             c.execute("DELETE FROM kv WHERE k=?", (k,))
 
 
-def purge_sync(c: sqlite3.Connection, store, cid: str) -> list[str] | None:
-    """Inside a write: a conversation in the Trash removed for good, with its sub-agents
-    and every row that is part of them (its messages, turns, calls, contexts, a
-    mission's, the intercom to and from it, the attachments of its messages);
-    `conversation.purged` for each. A link to it from elsewhere is cleared (a run, a
-    report's address). -> the ids removed; None: no such conversation.
-    ValueError(NOT_TRASHED): it is not in the Trash. tree.Busy while any of them works."""
+def _drop_wire_attached(c: sqlite3.Connection, mids: list[str]) -> None:
+    if not mids or not wire_attached(c):
+        return
+    marks = ",".join("?" * len(mids))
+    c.execute(f"DELETE FROM wire.request_bodies WHERE message_id IN ({marks})", mids)
+    c.execute(f"DELETE FROM wire.raw_responses WHERE message_id IN ({marks})", mids)
+
+
+def drop_detached_wire(db_path: Path, mids: list[str]) -> None:
+    """Remove deleted messages' payloads from an unattached var/wire.db on disk."""
+    if not mids:
+        return
+    wp = wire_path(db_path)
+    if not wp.is_file():
+        return
+    marks = ",".join("?" * len(mids))
+    conn = sqlite3.connect(wp)
+    try:
+        conn.execute(f"PRAGMA busy_timeout={BUSY_MS}")
+        tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        with conn:
+            if "request_bodies" in tables:
+                conn.execute(f"DELETE FROM request_bodies WHERE message_id IN ({marks})",
+                             mids)
+            if "raw_responses" in tables:
+                conn.execute(f"DELETE FROM raw_responses WHERE message_id IN ({marks})",
+                             mids)
+    finally:
+        conn.close()
+
+
+def _purge_with_messages(c: sqlite3.Connection, store, cid: str
+                         ) -> tuple[list[str], list[str]] | None:
     row = c.execute("SELECT trashed_at FROM conversations WHERE id=?", (cid,)).fetchone()
     if row is None:
         return None
@@ -296,10 +327,9 @@ def purge_sync(c: sqlite3.Connection, store, cid: str) -> list[str] | None:
     _drop(c, "intercom", "id", [r[0] for r in c.execute(
         f"SELECT id FROM intercom WHERE from_addr IN ({amarks}) OR to_addr IN ({amarks})",
         addrs + addrs)])
-    # log.db has no foreign keys into this file: its rows go by name
     _drop(c, "requests", "message_id", mids)
     _drop(c, "requests", "turn_id", tids)
-    _drop(c, "raw_responses", "message_id", mids)
+    _drop_wire_attached(c, mids)
     _drop(c, "events", "conversation_id", ids)
     # a row that only names it (ON DELETE SET NULL: a run, a bug report) stays; the
     # conversations drop below clears the name
@@ -315,14 +345,28 @@ def purge_sync(c: sqlite3.Connection, store, cid: str) -> list[str] | None:
     _drop(c, "conversations", "id", ids[::-1])
     for one in ids:
         store.global_event(c, CONVERSATION_PURGED, {"id": one})
-    return ids
+    return ids, mids
+
+
+def purge_sync(c: sqlite3.Connection, store, cid: str) -> list[str] | None:
+    """Inside a write: a conversation in the Trash removed for good, with its sub-agents
+    and every row that is part of them (its messages, turns, calls, contexts, a
+    mission's, the intercom to and from it, the attachments of its messages);
+    `conversation.purged` for each. A link to it from elsewhere is cleared (a run, a
+    report's address). -> the ids removed; None: no such conversation.
+    ValueError(NOT_TRASHED): it is not in the Trash. tree.Busy while any of them works."""
+    out = _purge_with_messages(c, store, cid)
+    return out[0] if out is not None else None
 
 
 async def purge(store, cfg, cid: str) -> list[str] | None:
-    """purge_sync in its own write, then the request files kept for them."""
-    ids = await store.write(lambda c: purge_sync(c, store, cid))
-    for one in ids or ():
-        (cfg.data_dir / "requests" / f"{one}.json").unlink(missing_ok=True)
+    """purge_sync in its own write, plus any unattached var/wire.db rows."""
+    out = await store.write(lambda c: _purge_with_messages(c, store, cid))
+    if out is None:
+        return None
+    ids, mids = out
+    if mids and not store.wire and wire_path(store.db_path).is_file():
+        await anyio.to_thread.run_sync(drop_detached_wire, store.db_path, mids)
     return ids
 
 
@@ -344,7 +388,7 @@ def delete_message_sync(c: sqlite3.Connection, store, cid: str, mid: str) -> dic
     parent = m["parent_id"]
     leaf = tree.leaf(c, cid)
     _drop(c, "requests", "message_id", gone)
-    _drop(c, "raw_responses", "message_id", gone)
+    _drop_wire_attached(c, gone)
     _drop_kv(c, set(gone))
     _drop(c, "messages", "id", gone)
     if leaf in gone:
@@ -357,6 +401,15 @@ def delete_message_sync(c: sqlite3.Connection, store, cid: str, mid: str) -> dic
         tree.set_leaf(c, cid, leaf)
     store.event(c, cid, MESSAGE_PURGED, {"message_ids": gone, "active_leaf_id": leaf})
     return {"message_ids": gone, "active_leaf_id": leaf}
+
+
+async def delete_message(store, cid: str, mid: str) -> dict:
+    """delete_message_sync in its own write, plus any unattached var/wire.db rows."""
+    res = await store.write(lambda c: delete_message_sync(c, store, cid, mid))
+    if res["message_ids"] and not store.wire and wire_path(store.db_path).is_file():
+        await anyio.to_thread.run_sync(
+            drop_detached_wire, store.db_path, res["message_ids"])
+    return res
 
 
 def family(c: sqlite3.Connection, cid: str) -> list[str]:
@@ -792,16 +845,21 @@ async def prune_events(store, keep: int, cid: str | None = None,
     replies another model answered (`llm.queue` with `fallback`). A client resuming
     from below trim_below gets a resync instead of a gap. The global feed keeps its
     newest GLOBAL_KEEP rows the same way (a client below the oldest gets a resync).
-    `requests_days` (the requests_keep setting): a request in log.db older than that
-    many days loses its body and keeps its row (model, tokens, times: what a turn
-    took is summed from them); 0 keeps every body."""
+    `requests_days` (the requests_keep setting): while Interaction log is on, request
+    bodies in wire.db older than that many days are deleted and their rows in requests
+    (model, token counts and timings) stay; 0 keeps every body."""
     def fn(c: sqlite3.Connection) -> int:
         c.execute("DELETE FROM global_events WHERE id <= "
                   "(SELECT max(id) FROM global_events) - ?", (GLOBAL_KEEP,))
-        if requests_days > 0:
+        if requests_days > 0 and wire_attached(c):
             since = datetime.fromisoformat(now()) - timedelta(days=requests_days)
-            c.execute("UPDATE requests SET body = x'' WHERE created_at < ? AND "
-                      "length(body) > 0", (iso(since),))
+            c.execute(
+                "DELETE FROM wire.request_bodies WHERE EXISTS ("
+                "SELECT 1 FROM main.requests r "
+                "WHERE r.message_id = wire.request_bodies.message_id "
+                "AND r.step = wire.request_bodies.step AND r.created_at < ?)",
+                (iso(since),),
+            )
         sql = ("SELECT id, next_seq FROM conversations WHERE id NOT IN "
                f"(SELECT conversation_id FROM turns WHERE state IN {LIVE_SQL})")
         args: list = []

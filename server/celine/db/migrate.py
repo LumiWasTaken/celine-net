@@ -4,9 +4,10 @@ transaction with its version bump. A `.py` step is a module with `up(conn, db_pa
 called with no transaction open (so it may ATTACH another file and commit on its own);
 it is idempotent, since a crash between its commit and the version bump runs it again.
 
-Every SQLite file (the main db, log.db beside it, the notebook's index, each knowledge
-base, auth.db) uses this runner with its own directory, and keeps its version in the
-file's header (PRAGMA user_version), set in the transaction of the migration.
+Every SQLite file (the main db, the notebook's index, optional wire.db, each knowledge
+base, auth.db) uses this runner with its own directory, records each applied step in
+`schema_migrations`, and keeps its version in the file's header (PRAGMA user_version),
+set in the transaction of the migration.
 
 Before a migration changes a file that has data, the file is copied beside it as
 <file>.pre-<version>.bak (an online backup, so a running reader is no matter); the
@@ -18,16 +19,28 @@ import importlib.util
 import logging
 import re
 import sqlite3
+from datetime import datetime, timezone
 from pathlib import Path
 
 log = logging.getLogger("celine.db")
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
-LOG_MIGRATIONS = MIGRATIONS_DIR / "log"
 NOTEBOOK_MIGRATIONS = MIGRATIONS_DIR / "notebook"
+WIRE_MIGRATIONS = MIGRATIONS_DIR / "wire"
 _NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.(sql|py)$")
 BUSY_MS = 5000          # how long a connection waits for another's lock (core/store.py too)
 COPIES_KEPT = 3         # copies made before a migration, per file
+_SCHEMA_MIGRATIONS_DDL = (
+    "CREATE TABLE IF NOT EXISTS schema_migrations ("
+    "version INTEGER PRIMARY KEY, "
+    "name TEXT NOT NULL, "
+    "applied_at TEXT NOT NULL"
+    ");"
+)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
 
 class Failed(RuntimeError):
@@ -84,9 +97,9 @@ def read_only(path: Path):
         conn.close()
 
 
-def log_path(db_path: Path) -> Path:
-    """var/log.db: the append-only tables, beside celine.db."""
-    return db_path.parent / "log.db"
+def wire_path(db_path: Path) -> Path:
+    """var/wire.db: model request bodies and raw responses, beside celine.db."""
+    return db_path.parent / "wire.db"
 
 
 def notebook_db(db_path: Path) -> Path:
@@ -105,13 +118,13 @@ def _has_pending(path: Path, migrations_dir: Path | None = None) -> tuple[bool, 
     return 0 < current < latest, latest
 
 
-def migrate_all(db_path: Path) -> int:
-    """celine.db, log.db beside it and the notebook's index, each its own chain. ->
-    celine.db's version. Backs up all existing DBs up front whenever any chain has pending
-    migrations so cross-DB .py migrations never leave sibling DBs unprotected."""
-    targets = [
-        (log_path(db_path), LOG_MIGRATIONS),
+def migrate_all(db_path: Path, *, wire: bool = False) -> int:
+    """celine.db, the notebook's index, and wire.db while wire_log is on, each its own
+    chain. -> celine.db's version. Backs up all existing DBs up front whenever any chain
+    has pending migrations so cross-DB .py migrations never leave sibling DBs unprotected."""
+    targets: list[tuple[Path, Path | None]] = [
         (notebook_db(db_path), NOTEBOOK_MIGRATIONS),
+        *(([(wire_path(db_path), WIRE_MIGRATIONS)] if wire else [])),
         (db_path, None),
     ]
     states = [_has_pending(p, d) for p, d in targets]
@@ -125,8 +138,9 @@ def migrate_all(db_path: Path) -> int:
                         _copy(conn, p, latest)
                 finally:
                     conn.close()
-    migrate(log_path(db_path), LOG_MIGRATIONS)
     migrate(notebook_db(db_path), NOTEBOOK_MIGRATIONS)
+    if wire:
+        migrate(wire_path(db_path), WIRE_MIGRATIONS)
     return migrate(db_path)
 
 
@@ -158,6 +172,23 @@ def migrate(db_path: Path, migrations_dir: Path | None = None) -> int:
         pending = [(v, p) for v, p in migrations if v > current]
         if pending and current > 0:
             _copy(conn, db_path, latest)
+        if current > 0 and not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'"
+        ).fetchone():
+            applied_at = _now_iso()
+            conn.execute("BEGIN")
+            try:
+                conn.execute(_SCHEMA_MIGRATIONS_DDL)
+                conn.executemany(
+                    "INSERT OR IGNORE INTO schema_migrations(version, name, applied_at) "
+                    "VALUES (?, ?, ?)",
+                    [(v, p.name, applied_at) for v, p in migrations if v <= current],
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
+                raise
         for version, path in pending:
             try:
                 _apply(conn, path, version, db_path)
@@ -205,14 +236,22 @@ def _apply(conn: sqlite3.Connection, path: Path, version: int, db_path: Path) ->
         module.up(conn, db_path)
         if conn.in_transaction:
             raise RuntimeError(f"migration {path.name} left a transaction open")
-        script = f"BEGIN;\nPRAGMA user_version = {int(version)};\n"
+        script = f"BEGIN;\n{_SCHEMA_MIGRATIONS_DDL}\nPRAGMA user_version = {int(version)};\n"
     else:
-        script = f"BEGIN;\n{path.read_text()}\nPRAGMA user_version = {int(version)};\n"
+        script = (
+            f"BEGIN;\n{path.read_text()}\n"
+            f"{_SCHEMA_MIGRATIONS_DDL}\nPRAGMA user_version = {int(version)};\n"
+        )
     # executescript() issues an implicit COMMIT first, so BEGIN goes inside the script;
-    # the COMMIT comes after the foreign key check, so a migration that breaks one is
-    # rolled back with its version bump
+    # the COMMIT comes after schema_migrations and the foreign key check, so a migration
+    # that breaks one is rolled back with its version bump
     try:
         conn.executescript(script)
+        conn.execute(
+            "INSERT OR REPLACE INTO schema_migrations(version, name, applied_at) "
+            "VALUES (?, ?, ?)",
+            (int(version), path.name, _now_iso()),
+        )
         broken = conn.execute("PRAGMA foreign_key_check").fetchall()
         if broken:
             raise RuntimeError(f"migration {path.name} left {len(broken)} broken "

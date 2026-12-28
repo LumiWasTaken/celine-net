@@ -297,9 +297,9 @@ async def test_a_turn_names_the_tokens_its_requests_used(store):
                   "VALUES('t2', ?, 'done', 'm', ?, ?)",
                   (cid, _at("09:00"), "2026-10-01T09:00:03.000+00:00"))
         for step, tid, i, o in ((0, "t1", 1200, 30), (1, "t1", 1500, 45), (0, "t2", None, None)):
-            c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, body, "
+            c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, "
                       "prompt_tokens, completion_tokens, created_at) "
-                      "VALUES(?, ?, ?, 'p', 'm', x'', ?, ?, ?)",
+                      "VALUES(?, ?, ?, 'p', 'm', ?, ?, ?)",
                       ("m" + tid, step, tid, i, o, _at("10:00")))
     await store.write(fn)
     got = await store.read(lambda c: events.listing(c, CFG, kinds=["turn"]))

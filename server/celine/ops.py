@@ -15,7 +15,7 @@ from .attachments import blob_path
 from .conversations import tree
 from .core.states import LIVE_SQL
 from .core.store import connect
-from .db.migrate import _migrations, read_only, schema_version
+from .db.migrate import WIRE_MIGRATIONS, _migrations, read_only, schema_version, wire_path
 from .errors import answered
 from .kb.identity import parse_person
 
@@ -83,6 +83,14 @@ def doctor(cfg: config_mod.Config) -> int:
             _say(True, f"{n} chats, {live} turns live")
     else:
         _say(True, "no database yet")
+    wp = wire_path(cfg.db_path)
+    if wp.exists():
+        with read_only(wp) as c:
+            ok = c.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+            at = c.execute("PRAGMA user_version").fetchone()[0]
+            w_latest = _migrations(WIRE_MIGRATIONS)[-1][0]
+            good &= _say(ok and at <= w_latest, f"wire.db: schema version {at}" + (
+                "" if ok else ", FAILED quick_check"))
     for f in sorted(cfg.db_path.parent.glob("*.db*")):
         if f.suffix in (".db", ".bak"):
             _say(True, f"{f.name}: {f.stat().st_size / 1e6:,.0f} MB")
@@ -247,7 +255,9 @@ def export(cfg: config_mod.Config, out: Path | None) -> Path:
         from . import agent
         nb = agent.notebook(cfg)              # the one notebook
         if nb.exists():
-            shutil.copytree(nb, out / "notebook", dirs_exist_ok=True)
+            shutil.copytree(nb, out / "notebook",
+                            ignore=shutil.ignore_patterns(".index.db*"),
+                            dirs_exist_ok=True)
     finally:
         c.close()
     print(f"exported {len(convs)} chats to {out}", file=sys.stderr)

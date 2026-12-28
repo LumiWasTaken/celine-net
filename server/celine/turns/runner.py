@@ -236,7 +236,6 @@ async def _run_turn(turn: dict, store: Store, cfg, backend, bus,
                           f"This request is not well formed: {why}.", False)
             return
         estimate = counter.request(step, step_tools)
-        await prompt.keep_request(cfg, cid, pieces, step, step_tools)
         out = await _stream_one(store, cid, tid, parent, backend, step, step_tools,
                                 token, iteration, reopen=reopen, quiet=quiet,
                                 prior_said=prior_said)

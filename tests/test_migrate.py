@@ -1,18 +1,27 @@
-"""Migrations: 0001_schema is the whole schema of celine.db, log/0001_schema that of
-log.db, notebook/0001_schema that of the notebook's index; later files apply on top in
-order; a database older than its first file is refused."""
+"""Migrations: 0001_schema is the whole schema of celine.db, notebook/0001_schema that
+of the notebook's index, wire/0001_schema that of optional wire.db; later files apply on
+top in order; each chain tracks schema_migrations; a database older than its first file
+is refused."""
 from __future__ import annotations
 
 import shutil
 import json
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 import celine.db.migrate as m
-from celine.db.migrate import MIGRATIONS_DIR, log_path, migrate, migrate_all, notebook_db
+from celine.db.migrate import (
+    MIGRATIONS_DIR,
+    migrate,
+    migrate_all,
+    notebook_db,
+    wire_path,
+)
 
 EXPECTED_TABLES = {
+    "schema_migrations",
     "conversations", "messages", "tool_calls", "turns", "jobs",
     "tool_overrides", "blobs", "attachments", "mcp_tools", "kv",
     "identities", "identity_members", "terminals",
@@ -21,11 +30,79 @@ EXPECTED_TABLES = {
     "message_context", "media_batches", "context_state", "runs", "moods",
     "guard_decisions", "agent", "text_versions", "compactions", "freezes", "guard_passes", "work",
     "tabs", "bugreports", "plans", "push_subscriptions", "model_grants",
+    "events", "global_events", "requests", "terminal_commands",
 }
-LOG_TABLES = {"events", "global_events", "raw_responses", "requests", "terminal_commands"}
-NOTEBOOK_TABLES = {"notebook_index", "notebook_fts", "notebook_meta",
+WIRE_TABLES = {"schema_migrations", "request_bodies", "raw_responses"}
+NOTEBOOK_TABLES = {"schema_migrations", "notebook_index", "notebook_fts", "notebook_meta",
                    "notebook_semantic_state", "notebook_sections", "notebook_vecs"}
-LATEST = 42
+LATEST = 43
+
+
+def _legacy_log_db(db: Path, *, v2: bool = True) -> Path:
+    """Create a pre-0043 var/log.db fixture (schema v1 or v2) for historical migration tests."""
+    p = db.parent / "log.db"
+    c = sqlite3.connect(p)
+    try:
+        c.executescript(
+            """
+            CREATE TABLE events (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              conversation_id TEXT NOT NULL,
+              seq INTEGER NOT NULL,
+              type TEXT NOT NULL,
+              data TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              UNIQUE (conversation_id, seq)
+            );
+            CREATE TABLE global_events (
+              id INTEGER PRIMARY KEY,
+              type TEXT NOT NULL,
+              data TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+            CREATE TABLE raw_responses (
+              message_id TEXT PRIMARY KEY,
+              body TEXT NOT NULL
+            );
+            CREATE TABLE requests (
+              message_id TEXT NOT NULL,
+              step INTEGER NOT NULL,
+              turn_id TEXT NOT NULL,
+              provider TEXT NOT NULL,
+              model TEXT NOT NULL,
+              body BLOB NOT NULL,
+              estimate INTEGER,
+              prompt_tokens INTEGER,
+              completion_tokens INTEGER,
+              window INTEGER,
+              finish_reason TEXT,
+              created_at TEXT NOT NULL,
+              PRIMARY KEY (message_id, step)
+            );
+            CREATE TABLE terminal_commands (
+              id TEXT PRIMARY KEY,
+              terminal_id TEXT NOT NULL,
+              kind TEXT NOT NULL CHECK (kind IN ('line','control')),
+              text TEXT NOT NULL,
+              result TEXT,
+              note TEXT,
+              created_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;
+            """
+        )
+        if v2:
+            c.executescript(
+                """
+                ALTER TABLE requests ADD COLUMN first_token_ms INTEGER;
+                ALTER TABLE requests ADD COLUMN cache_read INTEGER;
+                PRAGMA user_version = 2;
+                """
+            )
+        c.commit()
+    finally:
+        c.close()
+    return p
 
 
 def _version(db) -> int:
@@ -59,21 +136,32 @@ def _prior_migrations(tmp_path, monkeypatch, before: str):
 def test_a_fresh_database_gets_every_table_and_its_words_are_searchable(tmp_path):
     db = tmp_path / "celine.db"
     assert migrate_all(db) == LATEST and _version(db) == LATEST
+    assert not (db.parent / "log.db").exists() and not wire_path(db).exists()
     tables = _tables(db)
-    assert EXPECTED_TABLES <= tables and not (LOG_TABLES | NOTEBOOK_TABLES) & tables
-    logs = _tables(log_path(db))
-    assert LOG_TABLES <= logs and not (EXPECTED_TABLES | NOTEBOOK_TABLES) & logs
+    wire_only = WIRE_TABLES - {"schema_migrations"}
+    nb_only = NOTEBOOK_TABLES - {"schema_migrations"}
+    main_only = EXPECTED_TABLES - {"schema_migrations"}
+    assert EXPECTED_TABLES <= tables and not (wire_only | nb_only) & tables
     notes = _tables(notebook_db(db))
-    assert NOTEBOOK_TABLES <= notes and not (EXPECTED_TABLES | LOG_TABLES) & notes
-    for f, n in ((log_path(db), 2), (notebook_db(db), 2)):
-        assert sqlite3.connect(f).execute("PRAGMA user_version").fetchone() == (n,)
+    assert NOTEBOOK_TABLES <= notes and not (main_only | wire_only) & notes
+    assert sqlite3.connect(notebook_db(db)).execute("PRAGMA user_version").fetchone() == (2,)
+    assert migrate_all(db, wire=True) == LATEST
+    wires = _tables(wire_path(db))
+    assert WIRE_TABLES <= wires and not (main_only | nb_only) & wires
+    assert sqlite3.connect(wire_path(db)).execute("PRAGMA user_version").fetchone() == (1,)
     c = sqlite3.connect(db)
+    assert c.execute("SELECT count(*) FROM schema_migrations").fetchone() == (LATEST,)
     c.execute("INSERT INTO conversations(id, title, next_seq, created_at, updated_at) "
               "VALUES('c1', 't', 1, 'x', 'x')")
     c.execute("INSERT INTO messages(id, conversation_id, role, content, created_at) "
               "VALUES('m1', 'c1', 'user', 'find the lighthouse photo', 'x')")
+    c.execute("INSERT INTO messages(id, conversation_id, role, content, created_at) "
+              "VALUES('m2', 'c1', 'tool', 'secret harbor log', 'x')")
     assert c.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH "
                      "'lighthouse'").fetchone() == (1,)
+    assert c.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH "
+                     "'harbor'").fetchone() == (0,)
+    c.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)")
     assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     c.commit()
     c.close()
@@ -156,6 +244,10 @@ def test_a_migration_that_breaks_foreign_keys_is_rolled_back(tmp_path, monkeypat
     c = sqlite3.connect(db)
     assert c.execute("PRAGMA user_version").fetchone() == (1,)
     assert c.execute("SELECT count(*) FROM b").fetchone() == (0,)
+    assert c.execute("SELECT version, name FROM schema_migrations").fetchall() == [
+        (1, "0001_init.sql")
+    ]
+    c.close()
 
 
 def test_a_run_has_one_try(tmp_path):
@@ -529,7 +621,8 @@ def test_0026_renames_the_table_and_its_values_and_a_saved_she_becomes_its_name(
               (json.dumps([{"title": "Dig", "by": "her"}, {"title": "Read", "by": "user"}]),))
     c.commit()
     c.close()
-    log = sqlite3.connect(log_path(db))
+    old_log = _legacy_log_db(db)
+    log = sqlite3.connect(old_log)
     log.execute("INSERT INTO global_events(type, data, created_at) VALUES('her.hold', "
                 "'{\"hold\": null}', 'x')")
     log.commit()
@@ -558,7 +651,7 @@ def test_0026_renames_the_table_and_its_values_and_a_saved_she_becomes_its_name(
         assert [s["by"] for s in json.loads(c.execute("SELECT steps FROM plans").fetchone()[0])] \
             == ["agent", "user"]
         c.close()
-        assert sqlite3.connect(log_path(db)).execute(
+        assert sqlite3.connect(old_log).execute(
             "SELECT type FROM global_events").fetchone() == ("agent.hold",)
         assert (tmp_path / "prompts" / "turns.title.md").read_text() == "Name {{name}} chat."
         assert (tmp_path / "settings" / "schedules" / "diary.toml").read_text() == \
@@ -806,7 +899,8 @@ def test_0037_gives_every_stored_reference_its_kind(tmp_path, monkeypatch):
     call("k4", "notebook__read", {"path": "refs.md"}, "t4")
     c.commit()
     c.close()
-    log = sqlite3.connect(log_path(db))
+    old_log = _legacy_log_db(db)
+    log = sqlite3.connect(old_log)
     log.execute("INSERT INTO events(conversation_id, seq, type, data, created_at) VALUES('c', 1, "
                 "'citations.checked', ?, 'x')",
                 (json.dumps({"invalid": [{"ref": "discord:4", "reason": "quote"}]}),))
@@ -858,7 +952,7 @@ def test_0037_gives_every_stored_reference_its_kind(tmp_path, monkeypatch):
         assert c.execute("SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH "
                          "'\"discord:msg:95095\"'").fetchone()[0] >= 1
         c.close()
-        assert json.loads(sqlite3.connect(log_path(db)).execute(
+        assert json.loads(sqlite3.connect(old_log).execute(
             "SELECT data FROM events").fetchone()[0]) == {
                 "invalid": [{"ref": "discord:msg:4", "reason": "quote"}]}
         assert note.read_text() == ("- [[discord:msg:95095]] 2024-07-29, Aini: says hi\n"
@@ -953,7 +1047,8 @@ def test_0040_tool_pulled_notebook_migrates_state_and_is_idempotent(tmp_path, mo
     c.commit()
     c.close()
 
-    log = sqlite3.connect(log_path(db))
+    old_log = _legacy_log_db(db)
+    log = sqlite3.connect(old_log)
     log.execute("INSERT INTO events(conversation_id, seq, type, data, created_at) "
                 "VALUES('c1', 1, 'conversation.notes_off', '{}', 'x')")
     log.execute("INSERT INTO events(conversation_id, seq, type, data, created_at) "
@@ -1046,7 +1141,7 @@ def test_0040_tool_pulled_notebook_migrates_state_and_is_idempotent(tmp_path, mo
     assert ctx_rows["m2"] is None and rep_rows["m2"] == "{}"
     c.close()
 
-    log = sqlite3.connect(log_path(db))
+    log = sqlite3.connect(old_log)
     assert [r[0] for r in log.execute("SELECT type FROM events")] == ["conversation.title"]
     assert [r[0] for r in log.execute("SELECT type FROM global_events")] == ["agent.changed"]
     log.close()
@@ -1256,3 +1351,136 @@ def test_0042_autonomy_and_routine_approvals_credits_open_missions_and_strips_to
     )}
     c.close()
     assert rows_again == rows
+
+
+@pytest.mark.parametrize("log_v2", [False, True])
+def test_0043_single_wal_and_wire_log_migrates_legacy_log_backfills_and_settles_fts(
+        tmp_path, monkeypatch, log_v2):
+    import importlib.util
+
+    d = _prior_migrations(tmp_path, monkeypatch, "0043")
+    root = tmp_path / f"v{'2' if log_v2 else '1'}"
+    root.mkdir()
+    db = root / "celine.db"
+    assert migrate_all(db) == 42
+
+    # Simulate an existing pre-Track-A install where neither celine.db nor .index.db
+    # had schema_migrations yet.
+    for target in (db, notebook_db(db)):
+        tc = sqlite3.connect(target)
+        tc.execute("DROP TABLE schema_migrations")
+        tc.commit()
+        tc.close()
+
+    c = sqlite3.connect(db)
+    c.execute("INSERT INTO conversations(id, title, created_at, updated_at) "
+              "VALUES('c1', 'Chat', 'x', 'x')")
+    c.execute("INSERT INTO messages(id, conversation_id, role, content, created_at) "
+              "VALUES('u1', 'c1', 'user', 'lighthouse beam', 'x')")
+    c.execute("INSERT INTO messages(id, conversation_id, role, content, created_at) "
+              "VALUES('a1', 'c1', 'assistant', 'drone finished', 'x')")
+    c.execute("INSERT INTO messages(id, conversation_id, role, content, created_at) "
+              "VALUES('tool1', 'c1', 'tool', 'noisybuildlogtoken', 'x')")
+    # Pre-0043 FTS indexed tool rows too.
+    assert c.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH "
+                     "'noisybuildlogtoken'").fetchone() == (1,)
+    c.commit()
+    c.close()
+
+    old_log = _legacy_log_db(db, v2=log_v2)
+    (root / "log.db.pre-2.bak").write_text("old bak")
+    (root / "requests").mkdir()
+    (root / "requests" / "c1.json").write_text("[]")
+    (root / "backups" / "log").mkdir(parents=True)
+    (root / "backups" / "log" / "2026-10-16.db.xz").write_text("old xz")
+
+    lc = sqlite3.connect(old_log)
+    lc.execute("INSERT INTO events(conversation_id, seq, type, data, created_at) "
+               "VALUES('c1', 1, 'turn.state', '{\"state\":\"done\"}', 't1')")
+    lc.execute("INSERT INTO global_events(id, type, data, created_at) "
+               "VALUES(7, 'agent.hold', '{\"hold\":null}', 't1')")
+    lc.execute("INSERT INTO terminal_commands(id, terminal_id, kind, text, result, note, "
+               "created_at) VALUES('cmd1', 'term1', 'line', 'ls', 'ok', NULL, 't1')")
+    lc.execute("INSERT INTO raw_responses(message_id, body) VALUES('a1', ?)",
+               (json.dumps({"files": ["src/app.py", "README.md"]}),))
+    if log_v2:
+        lc.execute(
+            "INSERT INTO requests(message_id, step, turn_id, provider, model, body, "
+            "estimate, prompt_tokens, completion_tokens, window, finish_reason, "
+            "first_token_ms, cache_read, created_at) "
+            "VALUES('orphan_msg', 0, 'orphan_turn', 'swap', 'qwen', x'789cabae0500017500f9', "
+            "100, 120, 30, 32768, 'stop', 240, 80, 't1')"
+        )
+    else:
+        lc.execute(
+            "INSERT INTO requests(message_id, step, turn_id, provider, model, body, "
+            "estimate, prompt_tokens, completion_tokens, window, finish_reason, created_at) "
+            "VALUES('orphan_msg', 0, 'orphan_turn', 'swap', 'qwen', x'789cabae0500017500f9', "
+            "100, 120, 30, 32768, 'stop', 't1')"
+        )
+    lc.commit()
+    lc.close()
+
+    shutil.copy(MIGRATIONS_DIR / "0043_single_wal_and_wire_log.py", d)
+    assert migrate_all(db) == 43
+    assert (root / "celine.db.pre-43.bak").is_file()
+
+    # Legacy files and folders are gone.
+    for gone in ("log.db", "log.db-wal", "log.db-shm", "log.db.pre-2.bak",
+                 "requests", "backups/log"):
+        assert not (root / gone).exists(), gone
+
+    nb_c = sqlite3.connect(notebook_db(db))
+    assert [r[0] for r in nb_c.execute(
+        "SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
+    nb_c.execute("DROP TABLE schema_migrations")
+    nb_c.commit()
+    nb_c.close()
+    for p in notebook_db(db).parent.glob(".index.db.pre-*"):
+        p.unlink()
+    assert migrate_all(db) == 43
+    assert not list(notebook_db(db).parent.glob(".index.db.pre-*")), \
+        "backfilling schema_migrations with zero pending migrations writes no .bak"
+    nb_c = sqlite3.connect(notebook_db(db))
+    assert [r[0] for r in nb_c.execute(
+        "SELECT version FROM schema_migrations ORDER BY version")] == [1, 2]
+    nb_c.close()
+
+    c = sqlite3.connect(db)
+    assert [r[0] for r in c.execute(
+        "SELECT version FROM schema_migrations ORDER BY version")] == list(range(1, 44))
+    assert c.execute("SELECT conversation_id, seq, type FROM events").fetchall() == [
+        ("c1", 1, "turn.state")
+    ]
+    assert c.execute("SELECT id, type FROM global_events").fetchall() == [(7, "agent.hold")]
+    assert c.execute("SELECT id, text FROM terminal_commands").fetchall() == [("cmd1", "ls")]
+    assert c.execute(
+        "SELECT message_id, provider, prompt_tokens, first_token_ms, cache_read "
+        "FROM requests"
+    ).fetchall() == [
+        ("orphan_msg", "swap", 120, 240 if log_v2 else None, 80 if log_v2 else None)
+    ]
+    meta = json.loads(c.execute("SELECT meta FROM messages WHERE id='a1'").fetchone()[0])
+    assert meta["files"] == ["src/app.py", "README.md"]
+
+    # FTS5 rebuilt: tool bloat purged, user/assistant indexed, integrity-check passes.
+    assert c.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH "
+                     "'noisybuildlogtoken'").fetchone() == (0,)
+    assert c.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH "
+                     "'lighthouse'").fetchone() == (1,)
+    assert c.execute("SELECT count(*) FROM messages_fts WHERE messages_fts MATCH "
+                     "'drone'").fetchone() == (1,)
+    c.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)")
+    assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    c.close()
+
+    # Re-running 0043.up is 100% idempotent.
+    spec = importlib.util.spec_from_file_location(
+        "m0043", MIGRATIONS_DIR / "0043_single_wal_and_wire_log.py")
+    step = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(step)
+    conn = sqlite3.connect(db, isolation_level=None)
+    step.up(conn, db)
+    assert not conn.in_transaction
+    assert conn.execute("SELECT count(*) FROM requests").fetchone() == (1,)
+    conn.close()

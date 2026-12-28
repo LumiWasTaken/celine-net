@@ -121,3 +121,49 @@ async def test_a_deleted_message_goes_with_everything_after_it(tmp_path, monkeyp
         "SELECT data FROM events WHERE conversation_id=? AND type='message.purged'",
         (cid,)).fetchone())
     assert sorted(json.loads(ev[0])["message_ids"]) == sorted(after)
+
+
+async def test_purge_and_delete_message_clean_wire_db_attached_and_detached(
+        tmp_path, monkeypatch, store):
+    import sqlite3
+    import zlib
+    from celine.db.migrate import wire_path
+
+    cfg, app = await _app(tmp_path, monkeypatch, store)
+    store.set_wire(True)
+    c1 = await conversations.create(store, "First")
+    c2 = await conversations.create(store, "Second")
+
+    def seed_wire(c):
+        m1 = tree.append(c, store, c1, None, "assistant", "reply one", "model")["id"]
+        m2 = tree.append(c, store, c2, None, "assistant", "reply two", "model")["id"]
+        for mid, cid in ((m1, c1), (m2, c2)):
+            c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, "
+                      "created_at) VALUES(?, 0, 't', 'p', 'm', 'x')", (mid,))
+            c.execute("INSERT INTO wire.request_bodies(message_id, step, body) "
+                      "VALUES(?, 0, ?)", (mid, zlib.compress(b'{"messages": []}')))
+            c.execute("INSERT INTO wire.raw_responses(message_id, body) VALUES(?, '{}')",
+                      (mid,))
+        return m1, m2
+
+    m1, m2 = await store.write(seed_wire)
+
+    # 1. With wire_log ON (attached): deleting m2 cleans wire.db.
+    async with client(app) as api:
+        assert (await api.delete(f"/api/conversations/{c2}/messages/{m2}")).status_code == 200
+    assert await store.read(lambda c: c.execute(
+        "SELECT count(*) FROM wire.request_bodies WHERE message_id=?", (m2,)).fetchone()[0]) == 0
+    assert await store.read(lambda c: c.execute(
+        "SELECT count(*) FROM wire.raw_responses WHERE message_id=?", (m2,)).fetchone()[0]) == 0
+
+    # 2. Turn wire_log OFF (detached), then permanently purge c1: unattached wire.db is cleaned too.
+    store.set_wire(False)
+    async with client(app) as api:
+        assert (await api.delete(f"/api/conversations/{c1}")).status_code == 200
+        assert (await api.delete(f"/api/conversations/{c1}?for_good=1")).status_code == 200
+    wconn = sqlite3.connect(wire_path(store.db_path))
+    try:
+        assert wconn.execute("SELECT count(*) FROM request_bodies").fetchone()[0] == 0
+        assert wconn.execute("SELECT count(*) FROM raw_responses").fetchone()[0] == 0
+    finally:
+        wconn.close()

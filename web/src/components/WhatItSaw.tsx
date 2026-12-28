@@ -1,8 +1,8 @@
 /* Model requests for one of its replies: its own block for the message it answers (On
-   its mind: its mood, the time since), then each step's request as it went out (the
-   system text, the tools, the conversation) and what the model's server answered, raw. GET .../messages/{id}/context,
-   .../requests and .../raw per step; Copy all copies them with the conversation's id. A step
-   with nothing kept is left out; with none kept, one line says so. */
+   its mind: its mood, the time since), then each step's counts and timings and, while
+   Interaction log is on, the request as it went out (the system text, the tools, the
+   conversation) and what the model's server answered, raw. GET .../messages/{id}/context,
+   .../requests and .../raw per step; Copy all copies them with the conversation's id. */
 import { useEffect, useState } from 'react'
 import { Check, Copy } from 'lucide-react'
 import { conversationApi, type Message, type OnItsMind, type SentRequest } from '../lib/api'
@@ -28,17 +28,23 @@ export function WhatItSaw({ conversationId, steps, title, onClose }: {
   onClose: () => void
 }) {
   const [data, setData] = useState<Step[] | null>(null)
+  const [wireLog, setWireLog] = useState(true)
   const [mind, setMind] = useState<OnItsMind | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [copied, copyIt] = useCopied()
   const ids = steps.map(m => m.id).join(' ')
   useEffect(() => {
     let live = true
-    Promise.all(ids.split(' ').map(async id => ({
-      requests: (await conversationApi.requests(conversationId, id)).requests,
-      raw: (await conversationApi.raw(conversationId, id)).raw,
-    })))
-      .then(r => { if (live) setData(r) }, e => { if (live) setError(errorText(e)) })
+    Promise.all(ids.split(' ').map(async id => {
+      const reqs = await conversationApi.requests(conversationId, id)
+      const raw = (await conversationApi.raw(conversationId, id)).raw
+      return { requests: reqs.requests, raw, wireLog: reqs.wire_log !== false }
+    }))
+      .then(r => {
+        if (!live) return
+        setWireLog(r.every(x => x.wireLog))
+        setData(r.map(({ requests, raw }) => ({ requests, raw })))
+      }, e => { if (live) setError(errorText(e)) })
     // a reply with no context block has no On its mind
     conversationApi.replyContext(conversationId, ids.split(' ')[0]!)
       .then(r => { if (live) setMind(r.report.mind ?? null) }, () => undefined)
@@ -50,6 +56,7 @@ export function WhatItSaw({ conversationId, steps, title, onClose }: {
     void copyIt(text)
   }
   const kept = data?.map((st, i) => ({ st, i })).filter(({ st }) => st.requests.length > 0 || st.raw !== null)
+  const hasPayload = kept?.some(({ st }) => st.raw !== null || st.requests.some(r => Object.keys(r.body).length > 0)) ?? false
 
   return (
     <Sheet title={title} size="lg" className="saw" onClose={onClose}
@@ -58,8 +65,20 @@ export function WhatItSaw({ conversationId, steps, title, onClose }: {
       {mind && <MindView mind={mind} />}
       {error ? <InlineError compact message={error} />
         : !kept ? <LoadingRow />
-        : !kept.length ? <StatusLine>Nothing was saved for this reply.</StatusLine>
-        : kept.map(({ st, i }) => <StepView key={steps[i]!.id} n={data!.length > 1 ? i + 1 : null} step={st} />)}
+        : !kept.length ? (
+          <StatusLine>{wireLog ? 'Nothing was saved for this reply.' : 'Interaction log is off in Settings, Features.'}</StatusLine>
+        ) : (
+          <>
+            {!hasPayload && (
+              <StatusLine>
+                {wireLog
+                  ? 'Only token counts and timings are kept for this reply.'
+                  : 'Only token counts and timings are kept while Interaction log is off in Settings, Features.'}
+              </StatusLine>
+            )}
+            {kept.map(({ st, i }) => <StepView key={steps[i]!.id} n={data!.length > 1 ? i + 1 : null} step={st} />)}
+          </>
+        )}
     </Sheet>
   )
 }

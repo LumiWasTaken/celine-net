@@ -81,8 +81,8 @@ def work(c: sqlite3.Connection, cid: str, whole: bool = False) -> dict:
     """What the turns of `cid` since its last report (`whole`: ever) took: {models: the
     models that answered, the newest last; prompt_tokens, completion_tokens: summed as
     the servers counted them; seconds: the turns' run time, summed; files: the notes
-    its calls changed, oldest first, then the files a drone's turns changed (their raw
-    responses, drone.py)}."""
+    its calls changed, oldest first, then the files a drone's turns changed
+    (messages.meta, drone.py)}."""
     last = "" if whole else c.execute(
         "SELECT coalesce(max(created_at), '') FROM intercom WHERE from_addr=? AND "
         "kind='report'", (f"agent:{cid}",)).fetchone()[0]
@@ -103,9 +103,10 @@ def work(c: sqlite3.Connection, cid: str, whole: bool = False) -> dict:
         f"m.conversation_id=? AND tc.state='ok' AND tc.name IN ({marks}) AND "
         f"tc.started_at > ? GROUP BY f ORDER BY at", (cid, *CHANGES, last)) if r[0]]
     for (f,) in c.execute(
-            "SELECT j.value FROM messages m JOIN raw_responses r ON r.message_id = m.id, "
-            "json_each(r.body, '$.files') j WHERE m.conversation_id=? AND m.turn_id IN "
-            f"({turns}) ORDER BY m.rowid, j.key", (cid, cid, last)):
+            "SELECT j.value FROM messages m, json_each(m.meta, '$.files') j "
+            "WHERE m.conversation_id=? AND json_valid(m.meta) "
+            "AND json_type(m.meta, '$.files') = 'array' "
+            f"AND m.turn_id IN ({turns}) ORDER BY m.rowid, j.key", (cid, cid, last)):
         if f not in files:
             files.append(f)
     return {"models": [r["provider"] for r in rows],

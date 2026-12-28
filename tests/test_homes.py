@@ -176,9 +176,9 @@ async def test_the_tree_holds_a_runs_sub_agents_and_missions_their_reasons_and_t
             c.execute("INSERT INTO turns(id, conversation_id, state, reason, created_at, "
                       "finished_at) VALUES(?, ?, ?, ?, '2026-10-22T23:00:00+00:00', "
                       "'2026-10-22T23:00:10+00:00')", (tid, cid, state, reason))
-            c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, body, "
+            c.execute("INSERT INTO requests(message_id, step, turn_id, provider, model, "
                       "prompt_tokens, completion_tokens, created_at) VALUES(?, 0, ?, 'p', 'm', "
-                      "x'', 100, 10, '2026-10-22T23:00:00+00:00')", (f"m-{tid}", tid))
+                      "100, 10, '2026-10-22T23:00:00+00:00')", (f"m-{tid}", tid))
     await store.write(fn)
     got = await store.read(lambda c: tree_of(c, deep, {}))
     assert got["top"] == run and got["origin"] == []

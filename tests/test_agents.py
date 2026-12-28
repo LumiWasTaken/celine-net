@@ -582,8 +582,8 @@ async def test_a_long_report_is_cut_from_the_parents_window_and_its_tail_says_so
         "INSERT INTO turns(id, conversation_id, state, created_at) VALUES('pt', ?, 'done', "
         "'2026-10-30T10:00:00.000+00:00')", (parent,)))
     await store.write(lambda c: c.execute(
-        "INSERT INTO requests(message_id, step, turn_id, provider, model, body, window, "
-        "created_at) VALUES('pm', 0, 'pt', 'gpu/big', 'big', x'', 10000, "
+        "INSERT INTO requests(message_id, step, turn_id, provider, model, window, "
+        "created_at) VALUES('pm', 0, 'pt', 'gpu/big', 'big', 10000, "
         "'2026-10-30T10:00:01.000+00:00')"))
     assert await store.read(lambda c: report.cap(c, parent)) == 300, "3 % of its window"
     await app.intercom.send(f"agent:{parent}", f"agent:{sub}", "read it all", kind="brief")

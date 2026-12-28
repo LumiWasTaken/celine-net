@@ -224,10 +224,9 @@ PARTS = ("system", "summary", "tool_schemas", "history_verbatim",
 
 async def _usage(services, cid: str, text: str, *, wait: bool = False) -> dict:
     """Token use and what is in the context: the next request as it would be built now
-    (nothing is changed, no model is called), the last request as it went out with its
-    real numbers (or the next one, before any was kept), and the totals still in the log."""
+    (nothing is changed, no model is called), the newest step's usage event, and the
+    totals still in the log."""
     from ..turns import context, tokens
-    from ..turns.prompt import last_request
     store = services.store
     backend, blocks, tools, _ = await turn_parts(services, cid)
     system = "\n\n".join(t for _, t in blocks)
@@ -268,8 +267,6 @@ async def _usage(services, cid: str, text: str, *, wait: bool = False) -> dict:
             "thresholds": {"shorten_at": int(pol.age_at * win),
                            "summarise_at": int(pol.compact_at * win)},
             "next": built.actions,
-            # the last request as it went out; None before one was kept
-            "request": last_request(services.cfg, cid),
             "last_request": last, "totals": tot}
 
 

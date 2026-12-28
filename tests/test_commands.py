@@ -82,25 +82,10 @@ def test_compact_now_and_busy(db_path, cfg):
             ("manual", "the beach trip")]
         r = c.post(f"/api/conversations/{busy}/slash-commands/compact/run", json={})
         assert r.status_code == 409 and r.json()["error"]["code"] == "busy"
-        # /usage carries the last request as it went out, as it reads it; nothing
-        # before one was kept
-        usage = lambda: c.post(f"/api/conversations/{cid}/slash-commands/usage/run", json={}).json()
-        assert usage()["request"] is None
-        from celine.turns.prompt import keep_request
-        anyio.run(keep_request, cfg, cid, ["persona"], [
-            {"role": "system", "content": "persona\n\nEarlier in this conversation"},
-            {"role": "user", "content": [{"type": "text", "text": "look"}, {"type": "image_url"}]},
-            {"role": "assistant", "content": "", "tool_calls": [
-                {"id": "x", "function": {"name": "arch__find", "arguments": "{}"}}]},
-            {"role": "tool", "tool_call_id": "x", "content": "found"}],
-            [{"type": "function", "function": {"name": "arch__find"}}])
-        assert usage()["request"] == [
-            {"role": "system", "name": None, "text": "persona"},
-            {"role": "system", "name": None, "text": "Earlier in this conversation"},
-            {"role": "tools", "name": None, "text": "arch__find"},
-            {"role": "user", "name": None, "text": "look\n[image]"},
-            {"role": "assistant", "name": None, "text": "arch__find({})"},
-            {"role": "tool", "name": "arch__find", "text": "found"}]
+        got = c.post(f"/api/conversations/{cid}/slash-commands/usage/run", json={}).json()
+        assert "request" not in got and not (cfg.data_dir / "requests").exists()
+        assert got["estimate"] > 0 and got["totals"] == {
+            "requests": 0, "prompt_tokens": 0, "completion_tokens": 0}
 
 
 def test_what_the_agent_sees_is_measured_without_a_model_call(db_path, cfg, monkeypatch):

@@ -91,9 +91,11 @@ def apply(app, *, only_if_changed: bool = False) -> bool:
 
     set_secrets(cfg.secrets())
     use_zone(cfg)
-    if app.store is not None:               # Lock archived chats, where its SQL reads it
+    if app.store is not None:               # Lock archived chats and Interaction log
         from .conversations.store import keep_lock
+        from .settings import features
         keep_lock(app.store, cfg)
+        app.store.set_wire(features.on(cfg, "wire_log"))
     built = build_registry(app)
     for name in skill_names():
         new, old = built.skills.get(name), registry.skills.get(name)

@@ -7,7 +7,7 @@ migrations, the agent's row is the shipped one (agent.seed), the intercom rows g
 intercom/store.insert, the chat archives through the connector feed (kb/feed.Consumer)
 and the settings through settings/files.write. Every model provider points at
 127.0.0.1:9, where nothing answers. Everything else is written as the app writes it:
-rows in celine.db and log.db, notes in notebook/, files in documents/, terminal logs in terminals/,
+rows in celine.db, notes in notebook/, files in documents/, terminal logs in terminals/,
 pictures (small generated PNGs, not ComfyUI output) in blobs/.
 
 The same --seed and --now give the same directory. Times are laid out back from --now

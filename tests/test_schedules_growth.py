@@ -167,34 +167,45 @@ async def test_a_note_the_agent_touched_since_the_run_began_is_its_own_whole(sto
 
 
 def test_the_nightly_backups_are_made_once_a_night_and_seven_kept(tmp_path):
+    from celine.settings import general
+    assert general.value({}, "backup_keep_days") == 0
     nb = tmp_path / "notebook"
     (nb / ".versions").mkdir(parents=True)
     (nb / "a.md").write_text("a")
     (nb / ".versions" / "a.md.1").write_text("old a")
+    for idx_name in (".index.db", ".index.db-wal", ".index.db-shm", ".index.db.pre-2.bak"):
+        (nb / idx_name).write_text("rebuildable")
     db = tmp_path / "celine.db"
     sqlite3.connect(db).execute("CREATE TABLE t(x)").connection.commit()
     sqlite3.connect(tmp_path / "log.db").execute("CREATE TABLE e(x)").connection.commit()
-    made = nightly(tmp_path, db, nb, date(2026, 10, 16))
+    sqlite3.connect(tmp_path / "wire.db").execute("CREATE TABLE w(x)").connection.commit()
+
+    # Default keep_days=0 writes zero files or folders.
+    assert nightly(tmp_path, db, nb, date(2026, 10, 16)) == []
+    assert not (tmp_path / "backups").exists()
+
+    made = nightly(tmp_path, db, nb, date(2026, 10, 16), keep_days=7)
     assert [p.relative_to(tmp_path).as_posix() for p in made] == [
-        "backups/notebook/2026-10-16.tar.xz", "backups/db/2026-10-16.db.xz",
-        "backups/log/2026-10-16.db.xz"]
+        "backups/notebook/2026-10-16.tar.xz", "backups/db/2026-10-16.db.xz"]
+    assert not (tmp_path / "backups" / "log").exists()
     with tarfile.open(made[0]) as tar:
-        assert {"notebook/a.md", "notebook/.versions/a.md.1"} <= set(tar.getnames())
+        names = set(tar.getnames())
+        assert {"notebook/a.md", "notebook/.versions/a.md.1"} <= names
+        assert not any(Path(n).name.startswith(".index.db") for n in names)
     restored = tmp_path / "restored.db"
     restored.write_bytes(lzma.decompress(made[1].read_bytes()))
     assert sqlite3.connect(restored).execute("SELECT name FROM sqlite_master").fetchone() \
         == ("t",)
-    restored.write_bytes(lzma.decompress(made[2].read_bytes()))
-    assert sqlite3.connect(restored).execute("SELECT name FROM sqlite_master").fetchone() \
-        == ("e",)
-    assert nightly(tmp_path, db, nb, date(2026, 10, 16)) == [], "once a night"
+    assert nightly(tmp_path, db, nb, date(2026, 10, 16), keep_days=7) == [], "once a night"
     assert not list(Path(tmp_path, "backups").rglob("*.part"))
     (tmp_path / "backups" / "db" / "notes.xz").write_text("not a night")
     for n in range(1, 10):
-        nightly(tmp_path, db, None, date(2026, 10, 16) + timedelta(days=n))
+        nightly(tmp_path, db, None, date(2026, 10, 16) + timedelta(days=n), keep_days=7)
     kept = sorted(p.name for p in (tmp_path / "backups" / "db").iterdir())
     assert len(kept) == 7 + 1 and kept[0] == "2026-10-19.db.xz", "seven nights kept"
     assert "notes.xz" in kept, "a name that is not a night stays"
+    assert nightly(tmp_path, db, nb, date(2026, 10, 26), keep_days=0) == []
+    assert sorted(p.name for p in (tmp_path / "backups" / "db").iterdir()) == ["notes.xz"]
 
 
 async def test_tool_failures_are_one_line_per_tool(store):

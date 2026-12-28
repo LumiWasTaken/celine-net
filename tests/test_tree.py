@@ -578,3 +578,97 @@ async def test_final_words_ignores_whitespace_and_stops_at_an_open_tool_end(stor
     assert await store.read(lambda c: c.execute(
         "SELECT iterations FROM turns WHERE id=?", (tid4,)).fetchone()[0]) == 1
     assert await store.read(lambda c: tree.final_words(c, tid4)) == ""
+
+
+async def test_fts_indexes_settled_messages_with_zero_delta_writes_across_all_transitions(
+        store):
+    async def fts_snapshot():
+        def fn(c):
+            c.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES ('integrity-check', 1)")
+            assert c.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+            return (
+                c.execute("SELECT id, block FROM messages_fts_data ORDER BY id").fetchall(),
+                c.execute("SELECT id, sz FROM messages_fts_docsize ORDER BY id").fetchall(),
+            )
+        return await store.read(fn)
+
+    async def hits(word: str) -> list[str]:
+        return [h["message_id"] for h in await conversations.search(store, word)]
+
+    cid = await conversations.create(store, "FTS settle")
+    umid, tid, _ = await user_says(store, cid, "uniqueuserword")
+    assert await hits("uniqueuserword") == [umid]
+    await turns.claim(store, "w")
+
+    # 1. Start streaming assistant message (streaming=1) and append 20 deltas:
+    # zero FTS mutations while streaming, and integrity-check passes mid-stream.
+    mid = await tree.start_assistant_message(store, cid, umid, tid)
+    snap_before = await fts_snapshot()
+    built = ""
+    for i in range(20):
+        chunk = f" streamdelta{i}"
+        built += chunk
+        await tree.append_delta(store, cid, mid, chunk, built)
+    assert await fts_snapshot() == snap_before, "zero FTS writes across append_delta"
+    assert await hits("streamdelta0") == []
+
+    # 2. Settle via finish_assistant_message (1 -> 0): indexed once, searchable.
+    await tree.finish_assistant_message(store, cid, mid, built + " finalword",
+                                        finish_reason="stop")
+    assert await hits("streamdelta0") == [mid]
+    assert await hits("finalword") == [mid]
+
+    # 3. Citation rewrite=True (0 -> 0 with changed content): old token replaced.
+    await tree.finish_assistant_message(store, cid, mid, "rewrittentoken",
+                                        rewrite=True)
+    assert await hits("finalword") == []
+    assert await hits("rewrittentoken") == [mid]
+
+    # 4. reopen_message (0 -> 1) removes from FTS until settled again.
+    await tree.reopen_message(store, cid, mid)
+    assert await hits("rewrittentoken") == []
+    snap_reopened = await fts_snapshot()
+    await tree.append_delta(store, cid, mid, " continuedword",
+                            "rewrittentoken continuedword")
+    assert await fts_snapshot() == snap_reopened
+    await tree.finish_assistant_message(store, cid, mid,
+                                        "rewrittentoken continuedword",
+                                        finish_reason="stop")
+    await turns.transition(store, tid, cid, "done")
+    assert await hits("continuedword") == [mid]
+
+    # 5. Aborted turn without finish_assistant_message settles streaming -> 0 in set_state.
+    u2, tid2, _ = await user_says(store, cid, "next prompt")
+    await turns.claim(store, "w")
+    mid2 = await tree.start_assistant_message(store, cid, u2, tid2)
+    await tree.append_delta(store, cid, mid2, "stoppedpartialword", "stoppedpartialword")
+    assert await hits("stoppedpartialword") == []
+    await turns.transition(store, tid2, cid, "aborted")
+    assert await hits("stoppedpartialword") == [mid2]
+
+    # 6. Crash-interrupted turn settled by turns.sweep without finish_assistant_message.
+    u3, tid3, _ = await user_says(store, cid, "third prompt")
+    await turns.claim(store, "w")
+    mid3 = await tree.start_assistant_message(store, cid, u3, tid3)
+    await tree.append_delta(store, cid, mid3, "sweptpartialword", "sweptpartialword")
+    assert await hits("sweptpartialword") == []
+    await turns.sweep(store)
+    assert await hits("sweptpartialword") == [mid3]
+
+    # 7. drop_empty on an unsettled streaming=1 empty assistant message never corrupts FTS.
+    u4, tid4, _ = await user_says(store, cid, "fourth prompt")
+    await turns.claim(store, "w")
+    empty_mid = await tree.start_assistant_message(store, cid, u4, tid4)
+    assert await tree.drop_empty(store, cid, empty_mid) is True
+    await turns.transition(store, tid4, cid, "aborted")
+    await fts_snapshot()
+
+    # 8. edit, branch, and delete_message keep FTS5 100% consistent.
+    edited_mid, _, _ = await tree.edit(store, cid, mid3, "editedassistantword")
+    assert await hits("editedassistantword") == [edited_mid]
+    branched = await tree.branch(store, cid, edited_mid)
+    assert len(await hits("editedassistantword")) == 2
+    await conversations.delete_message(store, branched["id"],
+                                       await tree.active_leaf(store, branched["id"]))
+    assert await hits("editedassistantword") == [edited_mid]
+    await fts_snapshot()
