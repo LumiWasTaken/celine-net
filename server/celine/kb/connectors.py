@@ -217,7 +217,7 @@ class Connector:
         when the archive changed."""
         self.pull_files(applied)
         if self.changed is not None and (applied.messages or applied.edits
-                                         or applied.deleted):
+                                         or applied.deleted or applied.forgotten):
             self.changed()
 
     # ---- state -------------------------------------------------------------------------

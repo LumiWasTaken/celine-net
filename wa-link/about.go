@@ -40,10 +40,10 @@ var lookupAbout = func(ctx context.Context, j types.JID) (string, bool) {
 func (j *Journal) nextAbout(cursor string) (key string, wrapped bool) {
 	q := `SELECT DISTINCT message_key FROM journal WHERE kind = 'person'
 		AND message_key LIKE '%@s.whatsapp.net' AND message_key > ? ORDER BY message_key LIMIT 1`
-	if j.db.QueryRow(q, cursor).Scan(&key) == nil {
+	if j.ro.QueryRow(q, cursor).Scan(&key) == nil {
 		return key, false
 	}
-	if cursor == "" || j.db.QueryRow(q, "").Scan(&key) != nil {
+	if cursor == "" || j.ro.QueryRow(q, "").Scan(&key) != nil {
 		return "", false
 	}
 	return key, true

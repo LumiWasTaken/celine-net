@@ -142,6 +142,7 @@ def set_targets(state: State, changes: dict[str, bool]) -> tuple[int, list[str]]
         if ch is None:
             continue
         was = not state.is_ignored(key)
+        forgot_in_put = False
         if ch["kind"] in ("dm", "group"):
             state.x("UPDATE channels SET enabled = ? WHERE key = ?", (int(bool(on)), key))
         else:
@@ -156,11 +157,12 @@ def set_targets(state: State, changes: dict[str, bool]) -> tuple[int, list[str]]
                 if sub is not None and key in sub["settings"]["channels"]:
                     policy.put(state, ch["guild_id"], seen=False, settings={
                         "channels": [c for c in sub["settings"]["channels"] if c != key]})
+                    forgot_in_put = True
         if was != bool(on):
             n += 1
             if on:
                 back.append(key)
-            else:
+            elif not forgot_in_put:
                 state.forget(key)
     return n, back
 

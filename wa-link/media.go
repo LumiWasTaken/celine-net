@@ -275,7 +275,7 @@ func onMediaRetry(evt *events.MediaRetry) {
 
 func retryAnswers() map[string]any {
 	out := map[string]any{}
-	rows, err := jr.db.Query("SELECT key, value FROM kv WHERE key LIKE ?", retryPrefix+"%")
+	rows, err := jr.ro.Query("SELECT key, value FROM kv WHERE key LIKE ?", retryPrefix+"%")
 	if err != nil {
 		return out
 	}

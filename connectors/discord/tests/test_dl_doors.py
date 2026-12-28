@@ -274,3 +274,69 @@ async def test_attachment_downloads_restrict_hosts_redirects_and_stream_size(lin
     assert "larger than" in out[2]["skipped"]
     assert "sha256" in out[3] and (link.state.media / out[3]["sha256"]).read_bytes() == b"hello"
     assert [p.name for p in link.state.media.iterdir()] == [out[3]["sha256"]]
+
+
+async def test_rest_login_and_cdn_headers_match_browser_identity(link, monkeypatch):
+    import base64
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    from discord_link import login, policy
+
+    seen_rest: list[httpx.Headers] = []
+    r_client = rest.Rest(
+        link.state, interval=0, sleep=lambda _: None,
+        transport=httpx.MockTransport(
+            lambda req: (seen_rest.append(req.headers), httpx.Response(200, json={"ok": True}))[1]
+        ),
+    )
+    try:
+        assert r_client.get("/users/@me") == {"ok": True}
+    finally:
+        r_client.close()
+    h = seen_rest[0]
+    assert h["user-agent"] == rest.UA
+    assert h["x-super-properties"] == rest.SUPER_PROPERTIES
+    decoded = json.loads(base64.b64decode(h["x-super-properties"]))
+    assert decoded == rest.PROPERTIES and decoded["browser_user_agent"] == rest.UA
+    for k, v in h.items():
+        assert "celine-net" not in v.lower() and "python-httpx" not in v.lower(), (k, v)
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    enc_tok = base64.b64encode(key.public_key().encrypt(b"tok-123", login.OAEP)).decode()
+    seen_login: list[httpx.Headers] = []
+    real_async_client = httpx.AsyncClient
+
+    def fake_async_client(**kw):
+        return real_async_client(
+            transport=httpx.MockTransport(
+                lambda req: (seen_login.append(req.headers),
+                             httpx.Response(200, json={"encrypted_token": enc_tok}))[1]
+            ),
+            **kw,
+        )
+
+    monkeypatch.setattr(login.httpx, "AsyncClient", fake_async_client)
+    got_tok = await login.Logins(link.state)._exchange(key, "ticket-1")
+    assert got_tok == "tok-123"
+    lh = seen_login[0]
+    assert lh["user-agent"] == rest.UA
+    assert lh["x-super-properties"] == rest.SUPER_PROPERTIES
+    for k, v in lh.items():
+        assert "celine-net" not in v.lower() and "python-httpx" not in v.lower(), (k, v)
+
+    seen_cdn: list[httpx.Headers] = []
+    real_sync_client = httpx.Client
+
+    def fake_sync_client(**kw):
+        return real_sync_client(
+            transport=httpx.MockTransport(
+                lambda req: (seen_cdn.append(req.headers), httpx.Response(200, content=b"img"))[1]
+            ),
+            **kw,
+        )
+
+    monkeypatch.setattr(policy.httpx, "Client", fake_sync_client)
+    policy.download_attachments(link.state, [
+        {"filename": "pic.png", "size": 3, "url": "https://cdn.discordapp.com/pic.png"}
+    ])
+    assert seen_cdn[0]["user-agent"] == rest.UA
+    assert "python-httpx" not in seen_cdn[0]["user-agent"].lower()

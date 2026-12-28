@@ -92,11 +92,34 @@ async def test_a_dm_left_out_is_never_read_and_comes_back_whole(link, discord, s
     tick_dms(link.rest, state)
     sync.sync(link.rest, NO_CTX)
     assert len(await fed(link)) and texts(state, "2002") == ["2002 0", "2002 1"]
+    sha_only = "a" * 64
+    sha_shared = "b" * 64
+    (state.media / sha_only).write_bytes(b"only-2002")
+    (state.media / sha_shared).write_bytes(b"shared")
+    state.journal([
+        {"kind": "message", "chat": {"key": "2002", "kind": "dm"},
+         "message": {"key": "m_att", "ts": T0 + 120_000, "from_me": False,
+                     "type": "media", "text": "",
+                     "media": {"type": "photo", "files": [{"sha256": sha_only},
+                                                          {"sha256": sha_shared}]}}},
+        {"kind": "message", "chat": {"key": "D1", "kind": "dm"},
+         "message": {"key": "d_att", "ts": T0 + 120_000, "from_me": False,
+                     "type": "media", "text": "",
+                     "media": {"type": "photo", "files": [{"sha256": sha_shared}]}}},
+    ])
+    before_forget_head = state.head
 
     assert sync.set_targets(state, {"2002": False}) == (1, [])
-    # the feed no longer hands out what the journal has of it
-    assert not [r for r in await fed(link) if r.get("chat", {}).get("key") == "2002"
-                or r.get("chat_key") == "2002"]
+    assert state.head > before_forget_head
+    assert not (state.media / sha_only).exists()
+    assert (state.media / sha_shared).exists()
+    # journal keeps only the chat_forgotten tombstone for 2002, and the feed delivers it
+    rows_2002 = [r for r in state.after(0, 100_000)
+                 if r.get("chat", {}).get("key") == "2002" or r.get("chat_key") == "2002"]
+    assert len(rows_2002) == 1 and rows_2002[0]["kind"] == "chat_forgotten"
+    fed_2002 = [r for r in await fed(link)
+                if r.get("chat", {}).get("key") == "2002" or r.get("chat_key") == "2002"]
+    assert [r["kind"] for r in fed_2002] == ["chat_forgotten"]
     # the sync skips it, the gateway skips it, a tool's search result is not kept
     head = state.head
     discord.messages["2002"].append(msg(sid(NOW), "2002", "U3", "later"))
@@ -161,19 +184,28 @@ async def test_a_channel_left_out_from_its_chat_and_included_again(link, discord
     policy.start(state, "G1")
     link.reload_subs()
     sync.backfill_guild(link.rest, "G1", NO_CTX)
-    assert len(texts(state, "C3")) == 3
+    state.learn_channel("T3", kind="channel", type=11, name="subthread",
+                        guild_id="G1", guild_name="Chess Club", parent_id="C3")
+    w0 = writer(state)
+    w0.apply("MESSAGE_CREATE", {**msg(sid(NOW + 1), "T3", "U2", "thread msg"), "guild_id": "G1"})
+    assert len(texts(state, "C3")) == 3 and texts(state, "T3") == ["thread msg"]
 
     assert sync.set_targets(state, {"C3": False}) == (1, [])
     link.reload_subs()
     assert policy.get(state, "G1")["settings"]["channels"] == ["C1"]
     assert state.is_ignored("C3")
+    assert state.channel("T3") is None
+    assert texts(state, "C3") == [] and texts(state, "T3") == []
+    forgotten = [(r["chat_key"], r["kind"]) for r in await fed(link)
+                 if r.get("kind") == "chat_forgotten"]
+    assert ("C3", "chat_forgotten") in forgotten and ("T3", "chat_forgotten") in forgotten
     head = state.head
     w = writer(state)
     w.apply("MESSAGE_CREATE", {**msg(sid(NOW + 9), "C3", "U2", "live"), "guild_id": "G1"})
     discord.messages["C3"].append(msg(sid(NOW + 10), "C3", "U2", "later"))
     sync.sync(link.rest, NO_CTX)
     assert state.head == head
-    assert not [r for r in await fed(link) if r.get("chat", {}).get("key") == "C3"]
+    assert not [r for r in await fed(link) if r.get("chat", {}).get("key") in ("C3", "T3")]
     # ticked again (the chat header's reverse, or the pop-up): back on the list, read whole
     changed, back = sync.set_targets(state, {"C3": True})
     assert (changed, back) == (1, ["C3"])
@@ -182,10 +214,26 @@ async def test_a_channel_left_out_from_its_chat_and_included_again(link, discord
     sync.sync(link.rest, NO_CTX, keys=set(back))
     assert [r["message"]["text"] for r in await fed(link, head) if r["kind"] == "message"] \
         == ["C3 0", "C3 1", "C3 2", "later"]
+    # unticking a channel in policy.put directly also forgets it and its child threads
+    state.learn_channel("T3B", kind="channel", type=11, name="sub2",
+                        guild_id="G1", guild_name="Chess Club", parent_id="C3")
+    writer(state).apply("MESSAGE_CREATE", {**msg(sid(NOW + 20), "T3B", "U2", "t3b"),
+                                           "guild_id": "G1"})
+    assert texts(state, "T3B") == ["t3b"]
+    head_before_put = state.head
+    policy.put(state, "G1", settings={"channels": ["C1"]})
+    assert texts(state, "C3") == [] and texts(state, "T3B") == []
+    put_forgotten = {r["chat_key"] for r in await fed(link, head_before_put)
+                     if r.get("kind") == "chat_forgotten"}
+    assert put_forgotten == {"C3", "T3B"}
+    # re-learning a child thread of an unticked channel keeps it ignored
+    state.learn_channel("T3B", kind="channel", type=11, name="sub2",
+                        guild_id="G1", guild_name="Chess Club", parent_id="C3")
+    assert state.is_ignored("T3B")
     # ticking it in the pop-up takes it off the ignore list too
     sync.set_targets(state, {"C3": False})
     policy.put(state, "G1", settings={"channels": ["C1", "C3"]})
-    assert not state.is_ignored("C3")
+    assert not state.is_ignored("C3") and not state.is_ignored("T3B")
 
 
 # ---- the door ------------------------------------------------------------------------------
@@ -211,4 +259,4 @@ async def test_the_targets_door_leaves_out_and_includes_again(link, discord, sta
                     break
                 await asyncio.sleep(0.01)
             assert j["state"] == "done"
-    assert texts(state, "2002").count("2002 0") == 2       # journaled again, a new seq
+    assert texts(state, "2002").count("2002 0") == 1       # old rows purged, synced fresh

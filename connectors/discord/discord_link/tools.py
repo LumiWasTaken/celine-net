@@ -20,7 +20,7 @@ from pydantic import Field
 from . import policy, spans, sync
 from .errors import Failed, Unreachable
 from .link import Link, Refused
-from .records import DM, GROUP_DM, message, snowflake_at, snowflake_ms
+from .records import DM, GROUP_DM, message, person, profile_person, snowflake_at, snowflake_ms
 
 READ = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=True)
 LOCAL = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=False)
@@ -387,8 +387,17 @@ def build(link: Link) -> MCPServer:
                 p = rest.get(f"/users/{uid}/profile", {"with_mutual_guilds": "true",
                                                       "with_mutual_friends_count": "true"})
                 u = p.get("user") or {}
+                state.journal([{"kind": "person", "person": profile_person(uid, p)}])
             except (PermissionError, FileNotFoundError):
-                p, u = {}, rest.get(f"/users/{uid}")
+                p = {}
+                try:
+                    u = rest.get(f"/users/{uid}")
+                except FileNotFoundError:
+                    state.journal([{"kind": "person", "person": profile_person(uid, None)}])
+                    raise FileNotFoundError(f"Unknown user: {user_id}") from None
+                rec = person({**u, "id": uid})
+                if rec is not None:
+                    state.journal([{"kind": "person", "person": rec}])
             names = {g["id"]: g.get("name") for g in state.get("guilds", []) or []}
             info = {"id": str(u.get("id") or uid), "username": u.get("username"),
                     "global_name": u.get("global_name"),

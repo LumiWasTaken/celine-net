@@ -218,7 +218,7 @@ class Sink:
         if len(self._pending) >= self.batch:
             self.flush()
 
-    def flush(self) -> None:
+    def flush(self, *, commit: bool = True) -> None:
         if self._pending:
             # hold the write lock from before the max(id) read to the commit, so every
             # row above it was inserted by this batch
@@ -245,7 +245,8 @@ class Sink:
             self.added += self.conn.execute("SELECT COUNT(*) FROM messages WHERE id > ?",
                                             (top,)).fetchone()[0]
             self._pending.clear()
-        self.conn.commit()
+        if commit:
+            self.conn.commit()
 
     def close(self) -> None:
         """Flush, refresh the per-chat numbers, commit and close."""
@@ -455,7 +456,7 @@ class ChatKB:
             return None
         return self.get_chat(chat_id)
 
-    def delete_chats(self, chat_ids: list[int]) -> dict[str, Any]:
+    def delete_chats(self, chat_ids: list[int], *, ignore: bool = True) -> dict[str, Any]:
         """Delete chats and ignore them from now on: no feed record and no import writes
         them again (`ignored_chats`, see Sink) until `unignore`. Everything derived from
         them goes: messages, their edits, fetch notes and WhatsApp file details, the
@@ -474,41 +475,11 @@ class ChatKB:
                     f"{self._CHAT_SELECT} WHERE c.id IN ({','.join('?' * len(part))})", part)]
             if not chats:
                 return {"chats": [], "messages": 0}, set()
-            # the writer's connection is new and closed after this, and so are these
-            conn.execute("CREATE TEMP TABLE gone_chats (id INTEGER PRIMARY KEY, key TEXT)")
-            conn.execute("CREATE TEMP TABLE gone_messages (id INTEGER PRIMARY KEY, key TEXT)")
-            conn.executemany("INSERT INTO temp.gone_chats (id, key) VALUES (?, ?)",
-                             [(c["id"], c["key"]) for c in chats])
-            conn.execute("INSERT INTO temp.gone_messages (id, key) SELECT id, key FROM messages "
-                         "WHERE chat_id IN (SELECT id FROM temp.gone_chats)")
-            files = {f["sha256"] for (raw,) in conn.execute(
-                "SELECT media FROM messages WHERE media IS NOT NULL AND chat_id IN "
-                "(SELECT id FROM temp.gone_chats)")
-                for f in (json.loads(raw).get("files") or []) if f.get("sha256")}
-            gone = "(SELECT id FROM temp.gone_messages)"
-            conn.execute(f"DELETE FROM message_edits WHERE message_id IN {gone}")
-            conn.execute(f"DELETE FROM media_fetch WHERE message_id IN {gone}")
-            conn.execute("DELETE FROM wa_media_meta WHERE key IN "
-                         "(SELECT key FROM temp.gone_messages)")
-            P.delete_passages(conn, [r[0] for r in conn.execute(
-                "SELECT id FROM passages WHERE chat_id IN (SELECT id FROM temp.gone_chats)")])
-            conn.execute("DELETE FROM session_members WHERE session_id IN (SELECT id FROM "
-                         "sessions WHERE chat_id IN (SELECT id FROM temp.gone_chats))")
-            conn.execute("DELETE FROM sessions WHERE chat_id IN "
-                         "(SELECT id FROM temp.gone_chats)")
-            n = conn.execute("DELETE FROM messages WHERE chat_id IN "
-                             "(SELECT id FROM temp.gone_chats)").rowcount
-            instant.forget(conn, [r[0] for r in conn.execute(
-                "SELECT id FROM temp.gone_messages")])
-            conn.execute("DELETE FROM passage_dirty WHERE chat_id IN "
-                         "(SELECT id FROM temp.gone_chats)")
-            conn.execute("DELETE FROM feed_pending WHERE chat_key IN "
-                         "(SELECT key FROM temp.gone_chats)")
-            conn.execute("DELETE FROM chats WHERE id IN (SELECT id FROM temp.gone_chats)")
-            conn.executemany(
-                "INSERT INTO ignored_chats (key, kind, name, at) VALUES (?, ?, ?, ?) "
-                "ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, name = excluded.name, "
-                "at = excluded.at", [(c["key"], c["kind"], c["name"], now_ms()) for c in chats])
+            cids = [c["id"] for c in chats]
+            n = sum(conn.execute(
+                f"SELECT COUNT(*) FROM messages WHERE chat_id IN ({','.join('?' * len(part))})",
+                part).fetchone()[0] for part in in_batches(cids))
+            _, files = purge_chats_conn(conn, ids=cids, ignore=ignore)
             if files:
                 used = {r[0] for r in conn.execute(
                     "SELECT json_extract(f.value, '$.sha256') FROM messages m, "
@@ -990,6 +961,77 @@ class ChatKB:
                     "people": r["people"], "first_ts": r["first_ts"], "last_ts": r["last_ts"],
                     "semantic": sem}
         return self.file.read_sync(run)
+
+
+_instant = instant
+
+
+def purge_chats_conn(conn: sqlite3.Connection, *, ids: list[int] | None = None,
+                     keys: list[str] | None = None, instant=None,
+                     ignore: bool = False) -> tuple[list[int], set[str]]:
+    """Purge chats and all derived rows inside an open transaction on `conn`.
+    Returns `(deleted_chat_ids, candidate_file_shas)`."""
+    ix = instant or _instant
+    clean_keys = sorted({str(k) for k in (keys or []) if k})
+    clean_ids = sorted({int(i) for i in (ids or [])})
+    if clean_keys:
+        for part in in_batches(clean_keys):
+            conn.execute(
+                f"DELETE FROM feed_pending WHERE chat_key IN ({','.join('?' * len(part))})",
+                part)
+    rows: dict[int, sqlite3.Row] = {}
+    for part in in_batches(clean_ids):
+        for r in conn.execute(
+                f"{ChatKB._CHAT_SELECT} WHERE c.id IN ({','.join('?' * len(part))})", part):
+            rows[r["id"]] = r
+    for part in in_batches(clean_keys):
+        for r in conn.execute(
+                f"{ChatKB._CHAT_SELECT} WHERE c.key IN ({','.join('?' * len(part))})", part):
+            rows[r["id"]] = r
+    if not rows:
+        return [], set()
+    chats = list(rows.values())
+    conn.execute("DROP TABLE IF EXISTS temp.gone_chats")
+    conn.execute("DROP TABLE IF EXISTS temp.gone_messages")
+    try:
+        conn.execute("CREATE TEMP TABLE gone_chats (id INTEGER PRIMARY KEY, key TEXT)")
+        conn.execute("CREATE TEMP TABLE gone_messages (id INTEGER PRIMARY KEY, key TEXT)")
+        conn.executemany("INSERT INTO temp.gone_chats (id, key) VALUES (?, ?)",
+                         [(c["id"], c["key"]) for c in chats])
+        conn.execute("INSERT INTO temp.gone_messages (id, key) SELECT id, key FROM messages "
+                     "WHERE chat_id IN (SELECT id FROM temp.gone_chats)")
+        files = {f["sha256"] for (raw,) in conn.execute(
+            "SELECT media FROM messages WHERE media IS NOT NULL AND chat_id IN "
+            "(SELECT id FROM temp.gone_chats)")
+            for f in (json.loads(raw).get("files") or []) if f.get("sha256")}
+        gone = "(SELECT id FROM temp.gone_messages)"
+        conn.execute(f"DELETE FROM message_edits WHERE message_id IN {gone}")
+        conn.execute(f"DELETE FROM media_fetch WHERE message_id IN {gone}")
+        conn.execute("DELETE FROM wa_media_meta WHERE key IN "
+                     "(SELECT key FROM temp.gone_messages)")
+        P.delete_passages(conn, [r[0] for r in conn.execute(
+            "SELECT id FROM passages WHERE chat_id IN (SELECT id FROM temp.gone_chats)")])
+        conn.execute("DELETE FROM session_members WHERE session_id IN (SELECT id FROM "
+                     "sessions WHERE chat_id IN (SELECT id FROM temp.gone_chats))")
+        conn.execute("DELETE FROM sessions WHERE chat_id IN (SELECT id FROM temp.gone_chats)")
+        conn.execute("DELETE FROM messages WHERE chat_id IN (SELECT id FROM temp.gone_chats)")
+        ix.forget(conn, [r[0] for r in conn.execute("SELECT id FROM temp.gone_messages")])
+        conn.execute("DELETE FROM passage_dirty WHERE chat_id IN "
+                     "(SELECT id FROM temp.gone_chats)")
+        conn.execute("DELETE FROM feed_pending WHERE chat_key IN "
+                     "(SELECT key FROM temp.gone_chats)")
+        conn.execute("DELETE FROM chats WHERE id IN (SELECT id FROM temp.gone_chats)")
+        if ignore:
+            at = now_ms()
+            conn.executemany(
+                "INSERT INTO ignored_chats (key, kind, name, at) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET kind = excluded.kind, name = excluded.name, "
+                "at = excluded.at",
+                [(c["key"], c["kind"], _chat_name(c), at) for c in chats])
+    finally:
+        conn.execute("DROP TABLE IF EXISTS temp.gone_messages")
+        conn.execute("DROP TABLE IF EXISTS temp.gone_chats")
+    return [c["id"] for c in chats], files
 
 
 def _chat_name(r: sqlite3.Row) -> str:

@@ -71,12 +71,12 @@ func buildHistoryRequest(chat string, a anchorMsg, count int) (*waE2E.Message, e
 
 // oldestAnchor: the oldest journaled message of a chat.
 func oldestAnchor(chat string) (anchorMsg, bool) {
-	msgs, err := jr.ChatMessages(chat)
-	if err != nil || len(msgs) == 0 {
+	oldest, err := jr.OldestMessage(chat)
+	if err != nil || oldest == nil {
 		return anchorMsg{}, false
 	}
-	m := obj(msgs[0].Rec, "message")
-	return anchorMsg{ID: msgs[0].Key, FromMe: truthy(m, "from_me"), TS: msgs[0].TS / 1000}, true
+	m := obj(oldest.Rec, "message")
+	return anchorMsg{ID: oldest.Key, FromMe: truthy(m, "from_me"), TS: oldest.TS / 1000}, true
 }
 
 type olderErr struct {

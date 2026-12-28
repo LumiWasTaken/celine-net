@@ -62,10 +62,14 @@ CREATE TABLE IF NOT EXISTS channels (
     last_message_id TEXT,
     enabled         INTEGER NOT NULL DEFAULT 0   -- DMs: synced
 );
-CREATE TABLE IF NOT EXISTS profiles (       -- everyone seen; profiles.py reads them slowly
-    user_id    TEXT PRIMARY KEY,
-    fetched_at INTEGER
+DROP TABLE IF EXISTS profiles;
+DELETE FROM kv WHERE key = 'profile_read_at';
+CREATE TABLE IF NOT EXISTS media_refs (
+    sha256   TEXT NOT NULL,
+    chat_key TEXT NOT NULL,
+    PRIMARY KEY (sha256, chat_key)
 );
+CREATE INDEX IF NOT EXISTS media_refs_chat ON media_refs (chat_key);
 CREATE TABLE IF NOT EXISTS cursors (
     chat_key   TEXT PRIMARY KEY,
     newest     TEXT,
@@ -134,7 +138,33 @@ class State:
         self.conn.execute("PRAGMA busy_timeout = 10000")
         self.conn.executescript(SCHEMA)
         self.conn.commit()
+        if not self.get("media_refs_v1"):
+            self._backfill_media_refs()
         self._head = self._read_head()
+
+    def _backfill_media_refs(self) -> None:
+        with self._mu:
+            rows = self.conn.execute(
+                "SELECT chat_key, body FROM journal WHERE kind = 'message' "
+                "AND body LIKE '%\"sha256\"%'").fetchall()
+            for r in rows:
+                ck = r["chat_key"]
+                if not ck:
+                    continue
+                try:
+                    rec = json.loads(r["body"])
+                except ValueError:
+                    continue
+                files = ((rec.get("message") or {}).get("media") or {}).get("files") or []
+                for f in files:
+                    if isinstance(f, dict) and f.get("sha256"):
+                        self.conn.execute(
+                            "INSERT OR IGNORE INTO media_refs (sha256, chat_key) VALUES (?, ?)",
+                            (str(f["sha256"]), str(ck)))
+            self.conn.execute(
+                "INSERT INTO kv (key, value) VALUES ('media_refs_v1', '1') "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value")
+            self.conn.commit()
 
     def close(self) -> None:
         with self._mu:
@@ -237,11 +267,6 @@ class State:
 
     def _append(self, r: dict[str, Any]) -> list[dict[str, Any]]:
         r = {k: v for k, v in r.items() if k != "seq"}
-        for p in (r.get("person"), (r.get("message") or {}).get("sender"),
-                  (r.get("chat") or {}).get("peer")):
-            if p and not p.get("is_me"):
-                self.conn.execute("INSERT OR IGNORE INTO profiles (user_id) VALUES (?)",
-                                  (str(p["key"]),))
         body = json.dumps(r, ensure_ascii=False, sort_keys=True)
         h = hashlib.sha1(body.encode()).hexdigest()
         kind, chat_key, message_key = self._key(r)
@@ -273,6 +298,12 @@ class State:
         cur = self.conn.execute(
             "INSERT INTO journal (kind, chat_key, message_key, ts, body) "
             "VALUES (?, ?, ?, ?, ?)", (kind, chat_key, message_key or None, ts, body))
+        if kind == "message" and chat_key:
+            for f in ((r.get("message") or {}).get("media") or {}).get("files") or []:
+                if isinstance(f, dict) and f.get("sha256"):
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO media_refs (sha256, chat_key) VALUES (?, ?)",
+                        (str(f["sha256"]), chat_key))
         self._head = cur.lastrowid
         return {"seq": cur.lastrowid, **r}
 
@@ -283,9 +314,32 @@ class State:
 
     # ---- ignored chats -----------------------------------------------------------------
     def ignored(self) -> set[str]:
-        keys = {r[0] for r in self.q("SELECT key FROM channels WHERE kind IN ('dm', 'group') "
-                                     "AND enabled = 0")}
-        return keys | set(self.get("ignored", []) or [])
+        with self._mu:
+            keys = {r[0] for r in self.conn.execute(
+                "SELECT key FROM channels WHERE kind IN ('dm', 'group') AND enabled = 0")}
+            explicit = {str(x) for x in (self.get("ignored", []) or [])}
+            keys |= explicit
+            subs: dict[str, tuple[bool, set[str]]] = {}
+            for r in self.conn.execute("SELECT guild_id, enabled, settings FROM subscriptions"):
+                try:
+                    st = json.loads(r["settings"] or "{}")
+                except ValueError:
+                    st = {}
+                subs[r["guild_id"]] = (
+                    bool(r["enabled"]),
+                    {str(c) for c in (st.get("channels") or [])},
+                )
+            for r in self.conn.execute(
+                    "SELECT key, guild_id, parent_id FROM channels WHERE type IN (10, 11, 12)"):
+                pid = str(r["parent_id"]) if r["parent_id"] else None
+                gid = str(r["guild_id"]) if r["guild_id"] else None
+                if pid in explicit:
+                    keys.add(r["key"])
+                elif gid and gid in subs:
+                    on, allowed = subs[gid]
+                    if not on or pid not in allowed:
+                        keys.add(r["key"])
+            return keys
 
     def is_ignored(self, key: str) -> bool:
         return str(key) in self.ignored()
@@ -305,14 +359,44 @@ class State:
                 self.set("ignored", sorted(left))
 
     def forget(self, key: str) -> None:
-        """Drop the chat's cursor, its spans and what was seen of it, so including it
-        again reads and journals it from the start (the app deleted its messages)."""
+        """Purge a chat and its child threads from the journal, cursors, spans, seen rows
+        and unreferenced media files, and append chat_forgotten tombstones."""
+        key = str(key)
+        gone_files: list[str] = []
         with self._mu:
-            self.conn.execute("DELETE FROM cursors WHERE chat_key = ?", (str(key),))
-            self.conn.execute("DELETE FROM spans WHERE chat_key = ?", (str(key),))
-            self.conn.execute("DELETE FROM seen WHERE chat_key = ? AND kind <> 'person'",
-                              (str(key),))
-            self.conn.commit()
+            try:
+                threads = [r[0] for r in self.conn.execute(
+                    "SELECT key FROM channels WHERE parent_id = ? AND type IN (10, 11, 12) "
+                    "ORDER BY key", (key,))]
+                keys = list(dict.fromkeys([key, *threads]))
+                marks = ",".join("?" * len(keys))
+                shas = {r[0] for r in self.conn.execute(
+                    f"SELECT sha256 FROM media_refs WHERE chat_key IN ({marks})", keys)}
+                self.conn.execute(f"DELETE FROM media_refs WHERE chat_key IN ({marks})", keys)
+                self.conn.execute(f"DELETE FROM cursors WHERE chat_key IN ({marks})", keys)
+                self.conn.execute(f"DELETE FROM spans WHERE chat_key IN ({marks})", keys)
+                self.conn.execute(
+                    f"DELETE FROM seen WHERE chat_key IN ({marks}) AND kind <> 'person'", keys)
+                self.conn.execute(
+                    f"DELETE FROM journal WHERE chat_key IN ({marks}) AND kind <> 'person'", keys)
+                self.conn.execute(
+                    "DELETE FROM channels WHERE parent_id = ? AND type IN (10, 11, 12)", (key,))
+                ts = now_ms()
+                for k in keys:
+                    self._insert({"kind": "chat_forgotten", "chat_key": k, "ts": ts})
+                if shas:
+                    sha_list = sorted(shas)
+                    smarks = ",".join("?" * len(sha_list))
+                    still = {r[0] for r in self.conn.execute(
+                        f"SELECT sha256 FROM media_refs WHERE sha256 IN ({smarks})", sha_list)}
+                    gone_files = sorted(shas - still)
+                self.conn.commit()
+            except BaseException:
+                self.conn.rollback()
+                self._head = self._read_head()
+                raise
+        for sha in gone_files:
+            (self.media / sha).unlink(missing_ok=True)
 
     # ---- spans: the id ranges the journal holds all of ---------------------------------
     def spans(self, chat: str) -> list[tuple[int, int]]:

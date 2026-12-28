@@ -36,7 +36,7 @@ import httpx
 
 from ..errors import answered
 from .db import kv
-from .chat import ChatKB
+from .chat import ChatKB, purge_chats_conn
 from .importers import Failed, ImportContext, Unreachable
 
 log = logging.getLogger("celine.kb.feed")
@@ -45,7 +45,7 @@ KV_SEQ = "feed_seq"
 BATCH = 500
 BATCH_SECONDS = 2.0
 READ_TIMEOUT = 60.0                 # the connector sends a heartbeat every 15 s
-KINDS = {"message", "edit", "delete", "reaction", "chat", "person", "history"}
+KINDS = {"message", "edit", "delete", "reaction", "chat", "person", "history", "chat_forgotten"}
 CHAT_KINDS = {"dm", "group", "channel"}
 MESSAGE_TYPES = {"text", "media", "system"}
 HISTORY_ENDS = {"complete", "more", "no_access"}
@@ -162,6 +162,8 @@ def parse(raw: dict[str, Any]) -> dict[str, Any]:
         if end not in HISTORY_ENDS:
             raise RecordError(f"history end {end!r}")
         out.update(chat_key=_str(raw, "chat_key"), end=end)
+    elif kind == "chat_forgotten":
+        out.update(chat_key=_str(raw, "chat_key"), ts=_ts(raw))
     return out
 
 
@@ -182,6 +184,7 @@ class Applied:
     added: int = 0
     edits: int = 0
     deleted: int = 0
+    forgotten: int = 0
     skipped: int = 0                  # records that were not canonical, or not stored
     pending: int = 0                  # edits and deletes still waiting for their message
     # the applied message records, each with `new`: the archive did not have the
@@ -190,8 +193,8 @@ class Applied:
 
     def as_dict(self) -> dict[str, int]:
         return {"seq": self.seq, "records": self.records, "added": self.added,
-                "edits": self.edits, "deleted": self.deleted, "skipped": self.skipped,
-                "pending": self.pending}
+                "edits": self.edits, "deleted": self.deleted, "forgotten": self.forgotten,
+                "skipped": self.skipped, "pending": self.pending}
 
 
 def current_seq(kb: ChatKB) -> int:
@@ -245,11 +248,12 @@ class Consumer:
         sink = self.kb.sink()
         try:
             w = _Writer(sink)
-            kept = [r for r in parsed if chat_key(r) not in sink.ignored]
+            kept = [r for r in parsed
+                    if r["kind"] == "chat_forgotten" or chat_key(r) not in sink.ignored]
             out.skipped += len(parsed) - len(kept)
             for r in kept:
                 w.apply(r, out)
-            sink.flush()
+            sink.flush(commit=False)
             w.pending(out)
             unused = w.unused_files()
             if cursor:
@@ -296,6 +300,7 @@ class Consumer:
                 total.added += got.added
                 total.edits += got.edits
                 total.deleted += got.deleted
+                total.forgotten += got.forgotten
                 total.skipped += got.skipped
                 total.pending = got.pending
                 ctx.progress(total.records, None, "records")
@@ -393,6 +398,18 @@ class _Writer:
                 "INSERT OR IGNORE INTO feed_pending (chat_key, message_key, kind, ts) "
                 "VALUES (?, ?, 'delete', ?)",
                 [(r["chat_key"], k, r["ts"]) for k in r["message_keys"]])
+        elif kind == "chat_forgotten":
+            key = r["chat_key"]
+            self.sink.flush(commit=False)
+            cids, shas = purge_chats_conn(self.conn, keys=[key], ignore=False)
+            self.files |= shas
+            self.sink._chats.pop(key, None)
+            if cids:
+                gone = set(cids)
+                self.sink.touched -= gone
+                self.written = {pair for pair in self.written if pair[0] not in gone}
+            out.messages = [m for m in out.messages if chat_key(m) != key]
+            out.forgotten += 1
         else:                                  # reaction, history: the archive keeps none
             out.skipped += 1
 

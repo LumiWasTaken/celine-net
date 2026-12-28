@@ -15,7 +15,7 @@ from websockets.exceptions import ConnectionClosedError
 from websockets.frames import Close
 
 from conftest import ME, T0, msg, sid
-from discord_link import gateway as gwmod, login, policy
+from discord_link import gateway as gwmod, login, policy, rest
 from discord_link.gateway import Gateway, OpRefused
 
 pytestmark = pytest.mark.anyio
@@ -107,6 +107,10 @@ async def test_reads_along_subscribed_servers_and_dms(state):
     await wait_for(lambda: gw.state_name == "connected")
     ws = sockets[0]
     assert ws.sent[0]["op"] == 2
+    props = ws.sent[0]["d"]["properties"]
+    assert props == rest.PROPERTIES
+    assert props["browser"] == "Chrome" and props["os"] == "Mac OS X" and props["device"] == ""
+    assert "celine-net" not in json.dumps(ws.sent)
     assert any(m["op"] == 37 and "G1" in m["d"]["subscriptions"] for m in ws.sent)
     now = T0 + 10 ** 9
     await ws.dispatch("MESSAGE_CREATE", {**msg(sid(now), "C1", "U2", "server hi"),
@@ -345,3 +349,22 @@ async def test_a_live_edit_names_mentions_like_the_sync(state):
     assert [r["text"] for r in edits] == ["hey @Ana!"]
     state.journal([message(state, edited, ME)])          # the REST sync reads it again
     assert [r for r in state.after(0, 100) if r["kind"] == "edit"] == edits
+
+
+async def test_websocket_handshakes_send_browser_user_agent_and_origin(state, monkeypatch):
+    import websockets
+    calls: list[tuple[str, dict]] = []
+
+    def fake_connect(url, **kwargs):
+        calls.append((url, kwargs))
+        return "ws-handle"
+
+    monkeypatch.setattr(websockets, "connect", fake_connect)
+    assert Gateway(state)._open("wss://gateway.discord.gg/?v=10&encoding=json") == "ws-handle"
+    assert login.Logins(state)._open() == "ws-handle"
+    assert len(calls) == 2
+    for _url, kw in calls:
+        assert kw["origin"] == "https://discord.com"
+        assert kw["user_agent_header"] == rest.UA
+        assert "Python" not in kw["user_agent_header"]
+        assert "celine-net" not in kw["user_agent_header"]

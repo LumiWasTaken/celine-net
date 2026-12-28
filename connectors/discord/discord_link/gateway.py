@@ -36,6 +36,7 @@ from typing import Any, Callable
 
 from . import policy
 from .records import DM, GROUP_DM, message, person, plain
+from .rest import ORIGIN, PROPERTIES, UA
 from .state import State, now_ms
 from .sync import learn_author_peer, learn_private
 
@@ -343,7 +344,8 @@ class Gateway:
         if self._connect is not None:
             return self._connect(url)
         import websockets
-        return websockets.connect(url, max_size=None, open_timeout=30, compression=None)
+        return websockets.connect(url, origin=ORIGIN, user_agent_header=UA,
+                                  max_size=None, open_timeout=30, compression=None)
 
     async def _session(self, token: str) -> None:
         url = (self.resume_url or GATEWAY).rstrip("/") + QUERY
@@ -364,9 +366,7 @@ class Gateway:
                                            "seq": self.seq})
                 else:
                     await self.send_op(2, {"token": token, "compress": False,
-                                           "properties": {"os": "Linux",
-                                                          "browser": "celine-net",
-                                                          "device": "celine-net"}})
+                                           "properties": dict(PROPERTIES)})
                 while True:
                     msg = json.loads(await ws.recv())
                     await self._handle(ws, msg)

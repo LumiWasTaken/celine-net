@@ -23,6 +23,7 @@ from urllib.parse import urljoin, urlsplit
 import httpx
 
 from .records import TEXT_CHANNELS, THREAD_TYPES
+from .rest import UA
 from .state import State, now_ms
 
 DEFAULTS: dict[str, Any] = {
@@ -139,11 +140,14 @@ def put(state: State, guild_id: str, *, settings: dict[str, Any] | None = None,
              settings = excluded.settings""",
         (guild_id, guild_name, icon, int(on), t, t,
          json.dumps({k: v for k, v in merged.items() if DEFAULTS.get(k) != v})))
+    before = old["settings"]["channels"] if old else None
     if settings and "channels" in settings:
         if seen:
             state.set(f"channels_seen:{guild_id}", text_channels(state, guild_id))
         state.unignore(merged["channels"])
-    before = old["settings"]["channels"] if old else None
+        if before is not None:
+            for ch in sorted(set(before) - set(merged["channels"])):
+                state.forget(ch)
     grew = on and old is not None and bool(set(merged["channels"]) - set(before))
     return get(state, guild_id), (list(before) if grew else None)
 
@@ -229,7 +233,8 @@ def download_attachments(state: State, atts: list[dict[str, Any]],
     capped_mb = min(float(max_mb), float(ATTACHMENT_CAP_MB))
     limit = int(capped_mb * 1024 * 1024)
     own = client is None
-    client = client or httpx.Client(timeout=httpx.Timeout(60.0), follow_redirects=False)
+    client = client or httpx.Client(timeout=httpx.Timeout(60.0), follow_redirects=False,
+                                    headers={"User-Agent": UA})
     try:
         for a in atts:
             rec = {"name": a.get("filename"), "size": a.get("size"),

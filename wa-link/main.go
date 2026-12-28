@@ -112,9 +112,25 @@ func toMap(b []byte) Rec {
 
 // historyChunk: one HistorySync, as protojson. Returns the chats it spoke about.
 func historyChunk(data Rec) []string {
-	normMu.Lock()
-	defer normMu.Unlock()
-	return norm.History(data)
+	var batch []Rec
+	var chats []string
+	func() {
+		normMu.Lock()
+		defer normMu.Unlock()
+		prev := norm.emit
+		batch = make([]Rec, 0, 256)
+		norm.emit = func(r Rec) {
+			batch = append(batch, r)
+		}
+		defer func() { norm.emit = prev }()
+		chats = norm.History(data)
+	}()
+	if len(batch) > 0 && jr != nil {
+		if _, err := jr.AppendBatch(batch); err != nil {
+			fmt.Fprintln(os.Stderr, "journal:", err)
+		}
+	}
+	return chats
 }
 
 // liveLine: one live message as {"info", "message"}.
@@ -445,7 +461,7 @@ func main() {
 	}
 
 	// ask the phone for as much history as it will give a desktop companion
-	store.DeviceProps.Os = proto.String("celine-net")
+	store.DeviceProps.Os = proto.String("Desktop")
 	store.DeviceProps.PlatformType = waCompanionReg.DeviceProps_DESKTOP.Enum()
 	store.DeviceProps.RequireFullSync = proto.Bool(true)
 	store.DeviceProps.HistorySyncConfig = &waCompanionReg.DeviceProps_HistorySyncConfig{
@@ -517,10 +533,15 @@ func main() {
 // openClient: the device from whatsmeow's store, not connected.
 func openClient(ctx context.Context, storePath string) (*whatsmeow.Client, error) {
 	logger := waLog.Stdout("wa", "WARN", false)
-	db, err := sql.Open("sqlite", "file:"+storePath+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=journal_mode(WAL)")
+	uri, err := sqliteURI(storePath, "_foreign_keys=1&_busy_timeout=10000&_journal_mode=WAL&_synchronous=NORMAL&_txlock=immediate")
 	if err != nil {
 		return nil, err
 	}
+	db, err := sql.Open("sqlite", uri)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(1)
 	container := sqlstore.NewWithDB(db, "sqlite3", logger)
 	if err := container.Upgrade(ctx); err != nil {
 		return nil, err

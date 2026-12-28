@@ -552,3 +552,98 @@ func TestMediaDownloadRejectsNegativeLengthAndBadFileHash(t *testing.T) {
 		t.Fatalf("short file_hash: %d", r.StatusCode)
 	}
 }
+
+func TestAppendBatchAtomicityDedupAndMonotonicSeqAcrossTailIgnore(t *testing.T) {
+	setup(t)
+	batch := []Rec{
+		{"kind": "message", "chat": Rec{"key": ALEX, "kind": "dm"},
+			"message": Rec{"key": "B1", "ts": T0 + 1000, "type": "text", "text": "one"}},
+		// duplicate inside the same batch must be deduplicated
+		{"kind": "message", "chat": Rec{"key": ALEX, "kind": "dm"},
+			"message": Rec{"key": "B1", "ts": T0 + 1000, "type": "text", "text": "one"}},
+		{"kind": "message", "chat": Rec{"key": GROUP, "kind": "group", "name": "Club"},
+			"message": Rec{"key": "G_TAIL", "ts": T0 + 2000, "type": "text", "text": "tail"}},
+	}
+	lastSeq, err := jr.AppendBatch(batch)
+	if err != nil || lastSeq != 2 || jr.Head() != 2 {
+		t.Fatalf("AppendBatch seq=%d head=%d err=%v", lastSeq, jr.Head(), err)
+	}
+	// A batch with an invalid record rolls back completely.
+	if _, err := jr.AppendBatch([]Rec{
+		{"kind": "message", "chat": Rec{"key": ALEX, "kind": "dm"},
+			"message": Rec{"key": "B2", "ts": T0 + 3000, "type": "text", "text": "two"}},
+		{"not_kind": "broken"},
+	}); err == nil {
+		t.Fatal("expected error for record without kind")
+	}
+	if jr.Head() != 2 {
+		t.Fatalf("failed batch moved head to %d", jr.Head())
+	}
+
+	// Ignore the chat that owns MAX(seq)=2; next Append must get seq=3 (never reuse 2),
+	// including across journal reopen.
+	if deleted, err := jr.Ignore([]string{GROUP}); err != nil || deleted != 1 {
+		t.Fatalf("Ignore tail chat: deleted=%d err=%v", deleted, err)
+	}
+	reopened, err := OpenJournal(filepath.Join(stateDir, "journal.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = jr.Close()
+	jr = reopened
+
+	nextSeq, err := jr.Append(Rec{"kind": "message", "chat": Rec{"key": ALEX, "kind": "dm"},
+		"message": Rec{"key": "B3", "ts": T0 + 4000, "type": "text", "text": "three"}})
+	if err != nil || nextSeq != 3 || jr.Head() != 3 {
+		t.Fatalf("monotonic seq after tail delete: nextSeq=%d head=%d err=%v", nextSeq, jr.Head(), err)
+	}
+}
+
+func TestReadOnlyPoolServesReadsDuringActiveWriteTransaction(t *testing.T) {
+	setup(t)
+	loadFixtures(t)
+
+	// Hold an immediate write transaction open on j.db while concurrent reads run on j.ro.
+	tx, err := jr.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("INSERT INTO kv (key, value) VALUES ('in_tx', '1') ON CONFLICT (key) DO UPDATE SET value = '1'"); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		go func() {
+			if _, _, _, err := jr.ReadMessages(ALEX, "", "", 10); err != nil {
+				done <- err
+				return
+			}
+			if _, err := jr.Chats(); err != nil {
+				done <- err
+				return
+			}
+			if _, err := jr.After(0, 10); err != nil {
+				done <- err
+				return
+			}
+			done <- nil
+		}()
+	}
+	for i := 0; i < 4; i++ {
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("concurrent ro query failed: %v", err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("ro query blocked behind active write transaction")
+		}
+	}
+
+	// Verify j.ro enforces query_only=1.
+	if _, err := jr.ro.Exec("DELETE FROM kv"); err == nil {
+		t.Fatal("expected ro pool to reject writes")
+	}
+}

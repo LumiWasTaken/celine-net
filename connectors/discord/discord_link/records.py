@@ -43,6 +43,20 @@ def person(u: dict[str, Any] | None, *, is_me: bool = False, nick: str | None = 
     return {k: v for k, v in p.items() if v is not None}
 
 
+def profile_person(uid: str, body: dict[str, Any] | None) -> dict[str, Any]:
+    """The person record of one profile response; None marks a deleted account."""
+    uid = str(uid)
+    if body is None:
+        return {"key": uid, "deleted": True, "profile": True}
+    prof = body.get("user_profile") or {}
+    user = body.get("user") or {}
+    p = person({**user, "id": uid}) or {"key": uid}
+    if p.get("deleted"):
+        return {**p, "profile": True}
+    return {**p, "bio": prof.get("bio") or user.get("bio") or "",
+            "pronouns": prof.get("pronouns") or "", "deleted": False, "profile": True}
+
+
 def dm_name(ch: dict[str, Any]) -> str:
     if ch.get("name"):
         return ch["name"]

@@ -29,14 +29,13 @@ import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from .rest import UA
+from .rest import BROWSER_HEADERS, ORIGIN, UA
 from .state import State
 
 log = logging.getLogger("discord_link.login")
 
 GATEWAY = "wss://remote-auth-gateway.discord.gg/?v=2"
 API = "https://discord.com/api/v9"
-ORIGIN = "https://discord.com"
 OAEP = padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()), algorithm=hashes.SHA256(),
                     label=None)
 
@@ -110,7 +109,8 @@ class Logins:
         if self._connect is not None:
             return self._connect(GATEWAY)
         import websockets
-        return websockets.connect(GATEWAY, origin=ORIGIN, open_timeout=20, max_size=2**20)
+        return websockets.connect(GATEWAY, origin=ORIGIN, user_agent_header=UA,
+                                  open_timeout=20, max_size=2**20)
 
     async def _run(self, s: Session) -> None:
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
@@ -192,8 +192,7 @@ class Logins:
             async with httpx.AsyncClient(timeout=30) as client:
                 r = await client.post(f"{API}/users/@me/remote-auth/login",
                                       json={"ticket": ticket},
-                                      headers={"Origin": ORIGIN,
-                                               "User-Agent": UA,
+                                      headers={**BROWSER_HEADERS,
                                                "Content-Type": "application/json"})
             if r.status_code >= 400:
                 if "captcha" in r.text[:300]:

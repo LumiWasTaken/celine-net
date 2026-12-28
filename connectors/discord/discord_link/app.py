@@ -63,7 +63,7 @@ async def feed_lines(link: Link, after: int, *, heartbeat: float = HEARTBEAT,
             ignored = await asyncio.to_thread(link.state.ignored)
             for r in rows:
                 seq = r["seq"]
-                if chat_of(r) in ignored:
+                if r.get("kind") != "chat_forgotten" and chat_of(r) in ignored:
                     continue
                 yield json.dumps(r, ensure_ascii=False) + "\n"
             continue

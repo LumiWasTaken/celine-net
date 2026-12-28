@@ -157,3 +157,77 @@ def test_two_edits_of_one_message_in_one_batch_chain(tmp_path):
                          "message_keys": ["m1"], "ts": 1800000000007}, edit(8, "e")])
     assert _q(kb, texts) == [("",)], "an edit after a delete leaves the tombstone"
     assert _q(kb, olds) == []
+
+
+def test_chat_forgotten_purges_chat_without_ignoring_and_allows_reimport(tmp_path):
+    from celine.kb import instant, passages
+    from celine.kb.ignore import delete_and_ignore
+    from celine.kb.media import media_dir
+
+    kb = _kb(tmp_path)
+    sha_only = "1" * 64
+    sha_shared = "2" * 64
+    media_dir(kb).mkdir(parents=True, exist_ok=True)
+    (media_dir(kb) / sha_only).write_bytes(b"only")
+    (media_dir(kb) / sha_shared).write_bytes(b"shared")
+
+    def mrec(seq: int, chat: str, key: str, text: str, sha: str | None = None) -> dict:
+        m: dict = {"key": key, "ts": 1_750_000_000_000 + seq * 1000, "from_me": False,
+                   "type": "text", "text": text,
+                   "sender": {"key": "u1", "username": "ana"}}
+        if sha:
+            m |= {"type": "media", "media": {"type": "photo", "files": [{"sha256": sha}]}}
+        return {"seq": seq, "kind": "message",
+                "chat": {"key": chat, "kind": "channel", "name": f"#{chat}"},
+                "message": m}
+
+    Consumer(kb).apply([
+        mrec(1, "c_drop", "m1", "secret plans for the weekend garage project", sha_only),
+        mrec(2, "c_drop", "m2", "shared picture from the workshop table today", sha_shared),
+        {"seq": 3, "kind": "edit", "chat_key": "c_drop", "message_key": "m1",
+         "ts": 1_750_000_010_000, "text": "secret plans for the weekend garage project edited"},
+        mrec(4, "c_keep", "k1", "kept chat with plenty of words so the passage builder indexes it", sha_shared),
+    ])
+    passages.build(kb.path, platform="discord", chats={}, sp=passages.SessionParams(),
+                   pp=passages.PassageParams(), check=lambda: None, progress=lambda *a: None)
+    assert _q(kb, "SELECT COUNT(*) FROM passages") == [(2,)]
+    kb.file.write_sync(lambda c: (instant.backfill(c), instant.drain(c)))
+
+    changed = []
+    connector = conn_mod.Connector("discord", "http://x/mcp", {}, kb)
+    connector.changed = lambda: changed.append(1)
+
+    got = Consumer(kb, on_batch=connector._applied).apply([
+        {"seq": 5, "kind": "chat_forgotten", "chat_key": "c_drop", "ts": 1_750_000_020_000},
+    ])
+    assert got.forgotten == 1 and got.seq == current_seq(kb) == 5
+    assert changed == [1]
+    assert _q(kb, "SELECT key FROM chats") == [("c_keep",)]
+    assert _q(kb, "SELECT COUNT(*) FROM messages") == [(1,)]
+    assert _q(kb, "SELECT COUNT(*) FROM message_edits") == [(0,)]
+    assert _q(kb, "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH 'secret'") == [(0,)]
+    assert _q(kb, "SELECT COUNT(*) FROM passages p JOIN chats c ON c.id = p.chat_id WHERE c.key = 'c_drop'") == [(0,)]
+    assert _q(kb, "SELECT COUNT(*) FROM passages") == [(1,)]
+    assert not (media_dir(kb) / sha_only).exists()
+    assert (media_dir(kb) / sha_shared).exists()
+    assert kb.ignored_chats() == []
+
+    # Re-ticked later (and forgotten + re-added inside one batch): archives cleanly.
+    Consumer(kb).apply([
+        mrec(6, "c_drop", "m_old", "transient"),
+        {"seq": 7, "kind": "chat_forgotten", "chat_key": "c_drop", "ts": 1_750_000_030_000},
+        mrec(8, "c_drop", "m_new", "welcome back"),
+    ])
+    assert _q(kb, "SELECT m.key, m.text FROM messages m JOIN chats c ON c.id = m.chat_id "
+                  "WHERE c.key = 'c_drop'") == [("m_new", "welcome back")]
+    assert current_seq(kb) == 8
+
+    # Idempotent no-op when the chat was already ignored via delete_and_ignore.
+    keep_id = _q(kb, "SELECT id FROM chats WHERE key = 'c_keep'")[0][0]
+    delete_and_ignore(kb, [keep_id])
+    assert [c["key"] for c in kb.ignored_chats()] == ["c_keep"]
+    noop = Consumer(kb).apply([
+        {"seq": 9, "kind": "chat_forgotten", "chat_key": "c_keep", "ts": 1_750_000_040_000},
+    ])
+    assert noop.forgotten == 1 and noop.seq == current_seq(kb) == 9
+    assert [c["key"] for c in kb.ignored_chats()] == ["c_keep"]

@@ -188,3 +188,93 @@ func TestNoCodePathWritesAnywhereElse(t *testing.T) {
 		t.Fatal("the older paths were not driven")
 	}
 }
+
+func TestIndexedWindowsTieBreakPrecedenceDeletesEditsAndLegacyBackfill(t *testing.T) {
+	setup(t)
+	chat := "491700008888@s.whatsapp.net"
+	sha := strings.Repeat("ab", 32)
+	// Five messages, with M2 and M3 sharing identical timestamp T0+2000 (tie-broken by seq).
+	recs := []Rec{
+		{"kind": "message", "chat": Rec{"key": chat, "kind": "dm", "peer": Rec{"key": chat, "push_name": "Zoe"}},
+			"message": Rec{"key": "M1", "ts": T0 + 1000, "from_me": false, "type": "text", "text": "first"}},
+		{"kind": "message", "chat": Rec{"key": chat, "kind": "dm"},
+			"message": Rec{"key": "M2", "ts": T0 + 2000, "from_me": true, "type": "text", "text": "tie-a"}},
+		{"kind": "message", "chat": Rec{"key": chat, "kind": "dm"},
+			"message": Rec{"key": "M3", "ts": T0 + 2000, "from_me": false, "type": "media", "text": "pic",
+				"media": Rec{"type": "photo", "ref": Rec{"file_sha256": sha}}}},
+		{"kind": "message", "chat": Rec{"key": chat, "kind": "dm"},
+			"message": Rec{"key": "M4", "ts": T0 + 3000, "from_me": false, "type": "text", "text": "fourth"}},
+		{"kind": "message", "chat": Rec{"key": chat, "kind": "dm", "peer": Rec{"key": chat, "push_name": "Zoe"}},
+			"message": Rec{"key": "M5", "ts": T0 + 4000, "from_me": true, "type": "text", "text": "fifth"}},
+		{"kind": "edit", "chat_key": chat, "message_key": "M1", "ts": T0 + 5000, "text": "first-v2"},
+		{"kind": "edit", "chat_key": chat, "message_key": "M4", "ts": T0 + 5100, "text": "fourth-v2"},
+		{"kind": "delete", "chat_key": chat, "message_key": "", "message_keys": []any{"M2", "M5"}, "ts": T0 + 6000},
+	}
+	if _, err := jr.AppendBatch(recs); err != nil {
+		t.Fatal(err)
+	}
+
+	oldest, err := jr.OldestMessage(chat)
+	if err != nil || oldest == nil || oldest.Key != "M1" || str(obj(oldest.Rec, "message"), "text") != "first-v2" {
+		t.Fatalf("OldestMessage: %+v err=%v", oldest, err)
+	}
+
+	// Tie-breaking identical timestamps: before M3 includes M2; after M2 includes M3.
+	beforeM3, hasE, hasL, err := jr.ReadMessages(chat, "M3", "", 10)
+	if err != nil || hasE || !hasL || len(beforeM3) != 2 || beforeM3[0].Key != "M1" || beforeM3[1].Key != "M2" {
+		t.Fatalf("before M3: %v e=%v l=%v err=%v", beforeM3, hasE, hasL, err)
+	}
+	afterM2, hasE, hasL, err := jr.ReadMessages(chat, "", "M2", 2)
+	if err != nil || !hasE || !hasL || len(afterM2) != 2 || afterM2[0].Key != "M3" || afterM2[1].Key != "M4" {
+		t.Fatalf("after M2: %v e=%v l=%v err=%v", afterM2, hasE, hasL, err)
+	}
+
+	// Before takes precedence when both Before and After are supplied.
+	both, _, _, err := jr.ReadMessages(chat, "M4", "M1", 2)
+	if err != nil || len(both) != 2 || both[0].Key != "M2" || both[1].Key != "M3" {
+		t.Fatalf("Before over After precedence: %v err=%v", both, err)
+	}
+
+	// Deleted messages stay in output with "(deleted)" and edited messages show "(edited)".
+	cs := session(t, server(t), readerKey)
+	res := call(t, cs, "read_messages", map[string]any{"chat": chat, "limit": 3})
+	outText := text(res)
+	if !strings.Contains(outText, "fourth-v2 (edited)") || !strings.Contains(outText, "fifth (deleted)") {
+		t.Fatalf("rendered changes missing: %s", outText)
+	}
+
+	// ReadAround returns 2*(limit/2)+1 rows around M3 (limit=2 -> M2, M3, M4 = 3 rows).
+	aroundRes := call(t, cs, "read_around_message", map[string]any{"chat": chat, "message": "M3", "limit": 2})
+	if got := strings.Join(keysOf(structured(t, aroundRes)["records"].([]any)), ","); got != "M2,M3,M4" {
+		t.Fatalf("around 2*(2/2)+1: got %s", got)
+	}
+	if !strings.Contains(text(aroundRes), "tie-a (deleted)") {
+		t.Fatalf("deleted in around window: %s", text(aroundRes))
+	}
+
+	// Simulate pre-upgrade journal.db by clearing index tables and kv['journal_index_v1'], then reopening.
+	dbPath := jr.Get("__unused__", "")
+	_ = dbPath
+	if _, err := jr.db.Exec(`DELETE FROM chat_messages; DELETE FROM chat_deletes; DELETE FROM media_refs;
+		DELETE FROM kv WHERE key = 'journal_index_v1'`); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenJournal(stateDir + "/journal.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = jr.Close()
+	jr = reopened
+	if jr.ChatName(chat) != "Zoe" {
+		t.Fatalf("ChatName after backfill: %q", jr.ChatName(chat))
+	}
+	win, _, _, err := jr.ReadMessages(chat, "", "", 10)
+	if err != nil || len(win) != 5 || !win[1].Deleted || !win[4].Deleted ||
+		str(obj(win[0].Rec, "message"), "text") != "first-v2" {
+		t.Fatalf("window after legacy backfill: %+v err=%v", win, err)
+	}
+	var refCount int
+	if err := jr.ro.QueryRow("SELECT COUNT(*) FROM media_refs WHERE chat_key = ? AND sha256 = ?", chat, sha).Scan(&refCount); err != nil || refCount != 1 {
+		t.Fatalf("media_refs after backfill: count=%d err=%v", refCount, err)
+	}
+}

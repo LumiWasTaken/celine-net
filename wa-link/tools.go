@@ -71,16 +71,6 @@ func line(msg Msg) string {
 	return fmt.Sprintf("%s %s %s: %s", msg.Key, clockOf(msg.TS), who(m), text)
 }
 
-func chatName(key string) string {
-	chats, _ := jr.Chats()
-	for _, c := range chats {
-		if c.Key == key {
-			return c.Name
-		}
-	}
-	return key
-}
-
 func result(lines []string, structured Rec) *mcp.CallToolResult {
 	return &mcp.CallToolResult{
 		Content:           []mcp.Content{&mcp.TextContent{Text: strings.Join(lines, "\n")}},
@@ -100,15 +90,6 @@ func recordsOf(msgs []Msg) []Rec {
 	return out
 }
 
-func indexOf(msgs []Msg, key string) int {
-	for i, m := range msgs {
-		if m.Key == key {
-			return i
-		}
-	}
-	return -1
-}
-
 // canonChat: a JID as the journal keys it.
 func canonChat(chat string) string {
 	normMu.Lock()
@@ -119,20 +100,17 @@ func canonChat(chat string) string {
 	return norm.Canon(chat)
 }
 
-// window: messages [lo, hi) of a chat with the handles.
-func window(chat string, msgs []Msg, lo, hi int, note string) *mcp.CallToolResult {
-	part := msgs[lo:hi]
-	name := chatName(chat)
+func renderWindow(chat string, part []Msg, hasEarlier, hasLater bool, name, note string) *mcp.CallToolResult {
 	lines := []string{fmt.Sprintf("%s: %d messages", name, len(part))}
 	for _, m := range part {
 		lines = append(lines, line(m))
 	}
 	st := Rec{"records": recordsOf(part), "where": name, "note": note}
-	if lo > 0 && len(part) > 0 {
+	if hasEarlier && len(part) > 0 {
 		st["earlier"] = Rec{"chat": chat, "before": part[0].Key}
 		lines = append(lines, fmt.Sprintf("earlier: read chat=%s before=%s", chat, part[0].Key))
 	}
-	if hi < len(msgs) && len(part) > 0 {
+	if hasLater && len(part) > 0 {
 		st["later"] = Rec{"chat": chat, "after": part[len(part)-1].Key}
 		lines = append(lines, fmt.Sprintf("later: read chat=%s after=%s", chat, part[len(part)-1].Key))
 	}
@@ -217,66 +195,45 @@ func toolRead(_ context.Context, _ *mcp.CallToolRequest, in readIn) (*mcp.CallTo
 	if chat == "" {
 		return toolError("That is not a WhatsApp chat id."), nil, nil
 	}
-	msgs, err := jr.ChatMessages(chat)
+	limit := clamp(in.Limit, 50, 200)
+	msgs, hasEarlier, hasLater, err := jr.ReadMessages(chat, in.Before, in.After, limit)
 	if err != nil {
+		if errors.Is(err, errChatEmpty) || errors.Is(err, errMsgNotFound) {
+			return toolError(err.Error()), nil, nil
+		}
 		return toolError("The journal could not be read."), nil, nil
 	}
-	if len(msgs) == 0 {
-		return toolError("No message of this chat is known."), nil, nil
-	}
-	limit := clamp(in.Limit, 50, 200)
-	lo, hi := len(msgs)-limit, len(msgs)
-	switch {
-	case in.Before != "":
-		i := indexOf(msgs, in.Before)
-		if i < 0 {
-			return toolError("That message is not in this chat."), nil, nil
-		}
-		lo, hi = i-limit, i
-	case in.After != "":
-		i := indexOf(msgs, in.After)
-		if i < 0 {
-			return toolError("That message is not in this chat."), nil, nil
-		}
-		lo, hi = i+1, i+1+limit
-	}
-	if lo < 0 {
-		lo = 0
-	}
-	if hi > len(msgs) {
-		hi = len(msgs)
-	}
-	name := chatName(chat)
-	return window(chat, msgs, lo, hi, fmt.Sprintf("Read %d messages of %s.", hi-lo, name)), nil, nil
+	name := jr.ChatName(chat)
+	return renderWindow(chat, msgs, hasEarlier, hasLater, name,
+		fmt.Sprintf("Read %d messages of %s.", len(msgs), name)), nil, nil
 }
 
 func toolAround(_ context.Context, _ *mcp.CallToolRequest, in aroundIn) (*mcp.CallToolResult, any, error) {
 	chat := canonChat(in.Chat)
-	msgs, err := jr.ChatMessages(chat)
+	limit := clamp(in.Limit, 40, 100)
+	msgs, hasEarlier, hasLater, err := jr.ReadAround(chat, in.Message, limit)
 	if err != nil {
+		if errors.Is(err, errMsgNotFound) {
+			return toolError(err.Error()), nil, nil
+		}
 		return toolError("The journal could not be read."), nil, nil
 	}
-	i := indexOf(msgs, in.Message)
-	if i < 0 {
-		return toolError("That message is not in this chat."), nil, nil
-	}
-	limit := clamp(in.Limit, 40, 100)
-	lo, hi := i-limit/2, i+limit/2+1
-	if lo < 0 {
-		lo = 0
-	}
-	if hi > len(msgs) {
-		hi = len(msgs)
-	}
-	name := chatName(chat)
-	return window(chat, msgs, lo, hi, fmt.Sprintf("Read %d messages around one message in %s.",
-		hi-lo, name)), nil, nil
+	name := jr.ChatName(chat)
+	return renderWindow(chat, msgs, hasEarlier, hasLater, name,
+		fmt.Sprintf("Read %d messages around one message in %s.", len(msgs), name)), nil, nil
 }
 
 func toolOlder(ctx context.Context, _ *mcp.CallToolRequest, in olderIn) (*mcp.CallToolResult, any, error) {
 	chat := canonChat(in.Chat)
 	if chat == "" {
 		return toolError("That is not a WhatsApp chat id."), nil, nil
+	}
+	oldest, err := jr.OldestMessage(chat)
+	if err != nil {
+		return toolError("The journal could not be read."), nil, nil
+	}
+	if oldest == nil {
+		return toolError("No message of this chat is known yet."), nil, nil
 	}
 	head := jr.Head()
 	wait := waitAnswer(chat)
@@ -292,17 +249,11 @@ func toolOlder(ctx context.Context, _ *mcp.CallToolRequest, in olderIn) (*mcp.Ca
 	case <-ctx.Done():
 		return toolError("The request was stopped."), nil, nil
 	}
-	msgs, err := jr.ChatMessages(chat)
+	got, err := jr.MessagesAfterSeq(chat, head)
 	if err != nil {
 		return toolError("The journal could not be read."), nil, nil
 	}
-	var got []Msg
-	for _, m := range msgs {
-		if m.Seq > head {
-			got = append(got, m)
-		}
-	}
-	name := chatName(chat)
+	name := jr.ChatName(chat)
 	note := fmt.Sprintf("The phone sent %d older messages of %s.", len(got), name)
 	lines := []string{note}
 	for _, m := range got {

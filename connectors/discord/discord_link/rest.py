@@ -9,6 +9,8 @@ raises WriteRefused before a socket is opened.
 """
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import threading
 import time
@@ -23,7 +25,38 @@ log = logging.getLogger("discord_link.rest")
 
 API = "https://discord.com/api/v10"
 CDN = "https://cdn.discordapp.com"
+ORIGIN = "https://discord.com"
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+PROPERTIES: dict[str, Any] = {
+    "os": "Mac OS X",
+    "browser": "Chrome",
+    "device": "",
+    "system_locale": "en-US",
+    "browser_user_agent": UA,
+    "browser_version": "136.0.0.0",
+    "os_version": "10.15.7",
+    "referrer": "",
+    "referring_domain": "",
+    "referrer_current": "",
+    "referring_domain_current": "",
+    "release_channel": "stable",
+    "client_build_number": 398156,
+    "client_event_source": None,
+}
+SUPER_PROPERTIES = base64.b64encode(
+    json.dumps(PROPERTIES, separators=(",", ":")).encode()
+).decode()
+BROWSER_HEADERS: dict[str, str] = {
+    "User-Agent": UA,
+    "X-Super-Properties": SUPER_PROPERTIES,
+    "X-Discord-Locale": "en-US",
+    "Sec-Ch-Ua": '"Chromium";v="136", "Google Chrome";v="136", "Not.A/Brand";v="99"',
+    "Sec-Ch-Ua-Mobile": "?0",
+    "Sec-Ch-Ua-Platform": '"macOS"',
+    "Accept-Language": "en-US,en;q=0.9",
+    "Origin": ORIGIN,
+    "Referer": f"{ORIGIN}/channels/@me",
+}
 
 
 class Rest:
@@ -42,6 +75,7 @@ class Rest:
 
     # ---- the one door ------------------------------------------------------------------
     def request(self, method: str, path: str, *, params: dict | None = None,
+                headers: dict[str, str] | None = None,
                 ctx: Ctx | None = None, raw: bool = False) -> Any:
         """One request, spaced from the previous one, retried on 429 and 5xx. No answer
         at all is Unreachable at once: the cursor and the schedule do the retrying."""
@@ -51,7 +85,7 @@ class Rest:
         token = self.state.token()
         if not token:
             raise DiscordError("Not logged in to Discord. Log in with the QR code.")
-        headers = {"Authorization": token, "User-Agent": UA}
+        req_headers = {**BROWSER_HEADERS, "Authorization": token, **(headers or {})}
         for attempt in range(8):
             if ctx is not None:
                 ctx.check()
@@ -61,7 +95,7 @@ class Rest:
                     self.sleep(wait)
                 self._last = time.monotonic()
             try:
-                r = self.client.request(method, f"{API}{path}", headers=headers,
+                r = self.client.request(method, f"{API}{path}", headers=req_headers,
                                         params=params)
             except httpx.HTTPError:
                 raise Unreachable("Discord is not reachable.") from None
